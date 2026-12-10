@@ -44,7 +44,7 @@ from psycopg.rows import dict_row
 
 from . import leaks, metrics, rerank, retrieval, rewrite
 from .config import REPO, settings
-from .embed import make_embedder
+from .embed import check_embedder, make_embedder
 from .models import ANSWER_PROMPTS, DEFAULT_ANSWER_PROMPT, ContextItems, Model, ModelCall, ModelError, make_model
 from .seed import NS, chunk
 from .verify import normalise, verify
@@ -191,6 +191,7 @@ def run(
     path = RUNS / f"dev-{int(time.time())}.jsonl"
     app = Database(s.dsn("cw_app"))
     try:
+        check_embedder(app.embed_models(), embedder.name)
         _run_cases(world, todo, systems, meta, path, s, app, model, embedder, users, config)
     finally:
         app.close()
@@ -491,6 +492,7 @@ def ablation(
     app = Database(s.dsn("cw_app"))
     every = cases(world)
     try:
+        check_embedder(app.embed_models(), embedder.name)
         with psycopg.connect(s.dsn("postgres"), row_factory=dict_row, autocommit=True) as admin:
             check_seeded(admin, world)
         for case in every:
@@ -792,6 +794,7 @@ def stages(
     path = RUNS / f"stages-{int(time.time())}.jsonl"
     app = Database(s.dsn("cw_app"))
     try:
+        check_embedder(app.embed_models(), embedder.name)
         with psycopg.connect(s.dsn("postgres"), row_factory=dict_row, autocommit=True) as admin, path.open("w") as f:
             check_seeded(admin, world)
             f.write(json.dumps({"meta": meta}) + "\n")

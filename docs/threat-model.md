@@ -54,6 +54,9 @@ illustrative; the same model applies to protected documents in any organisation.
   model's summary `summary_verified: false`; letters contain no model-written sentences at all.
 - **Paraphrased leaks** are not caught by the canary tests, which match normalised text.
 - **Timing and query plans** can reveal that rows exist that the user cannot see.
+- **The names of the embedding models** are readable by the app role without a user identity
+  (`app.embed_models()`), so a service can refuse to start when its embedder differs from the stored vectors'. The
+  function returns model names only, never document text or ids.
 - **The window between the dispatcher reading a letter and the sender accepting it** cannot be closed by the
   database; it is one call long.
 - **Read auditing** happens where text leaves the service (each route and tool). A guard test makes every new
