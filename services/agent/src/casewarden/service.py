@@ -1,0 +1,271 @@
+"""Starting and resuming runs. The API and the MCP server call this; nothing else touches the graphs.
+
+Every call names the acting user, and every resume first loads the run under that user's permissions: a run the
+user cannot see does not exist for them, and the thread id always comes from the database, never from the
+caller. The user who resumes a run is the user its next segment acts as (I5).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+from typing import Any, Literal
+from uuid import uuid4
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.types import Command
+
+from .db import Database
+from .embed import Embedder
+from .graphs.compiler import compile_workflow, load
+from .graphs.nodes import Ctx
+from .models import Model
+
+WORKFLOWS = ("policy_qa", "policy_qa_agent", "complaint")
+
+
+def _display_text(title: str, text: str | None) -> str | None:
+    """Chunks are stored with the document title in front of each paragraph, which helps retrieval; for reading,
+    the paragraphs are shown as written."""
+    if text is None:
+        return None
+    return "\n\n".join(p.removeprefix(f"{title}. ") for p in text.split("\n\n"))
+
+
+class NotFound(Exception):
+    """The run does not exist, or the user may not see it. The two are deliberately the same."""
+
+
+class WrongState(Exception):
+    pass
+
+
+@dataclass
+class RunView:
+    run_id: str
+    status: str
+    outcome: str | None
+    waiting_for: str | None
+    answer_id: str | None = None
+    draft_id: str | None = None
+    verify_result: str | None = None
+    case_id: str | None = None
+
+
+class Service:
+    def __init__(
+        self,
+        db: Database,
+        model: Model,
+        embedder: Embedder,
+        checkpointer: BaseCheckpointSaver,
+        fault: Callable[[str], None] | None = None,
+    ):
+        self.db, self.model, self.embedder, self.fault = db, model, embedder, fault
+        self.graphs: dict[str, Any] = {
+            w: compile_workflow(load(w)).compile(checkpointer=checkpointer) for w in WORKFLOWS
+        }
+
+    def _ctx(self, user_id: str) -> Ctx:
+        return Ctx(user_id=str(user_id), db=self.db, model=self.model, embedder=self.embedder, fault=self.fault)
+
+    def _run(self, user_id: str, run_id: str) -> dict[str, Any]:
+        with self.db.as_user(user_id) as conn:
+            row = conn.execute("SELECT id, thread_id, workflow, status, case_id FROM app.runs WHERE id = %s", (run_id,))
+            run = row.fetchone()
+        if run is None:
+            raise NotFound(run_id)
+        return run
+
+    def _invoke(self, user_id: str, run: dict[str, Any], payload: Any) -> RunView:
+        graph = self.graphs[run["workflow"]]
+        config: RunnableConfig = {"configurable": {"thread_id": run["thread_id"]}}
+        graph.invoke(payload, config, context=self._ctx(user_id), durability="sync")
+        snapshot = graph.get_state(config)
+        values = snapshot.values
+        waiting = None
+        for task in snapshot.tasks:
+            for intr in task.interrupts:
+                waiting = intr.value.get("kind")
+        if waiting:
+            status, outcome = "waiting", None
+        else:
+            outcome = values.get("outcome")
+            if outcome is None and run["workflow"].startswith("policy_qa"):
+                outcome = (
+                    self._answer_outcome(user_id, values) if values.get("verify_result") == "ok" else "needs_human"
+                )
+            status = "needs_human" if outcome == "needs_human" else "done"
+        with self.db.as_user(user_id) as conn:
+            conn.execute("UPDATE app.runs SET status = %s WHERE id = %s AND status <> %s", (status, run["id"], status))
+        return RunView(
+            str(run["id"]),
+            status,
+            outcome,
+            waiting,
+            values.get("answer_id"),
+            values.get("draft_id"),
+            values.get("verify_result"),
+        )
+
+    def _answer_outcome(self, user_id: str, values: dict[str, Any]) -> str:
+        with self.db.as_user(user_id) as conn:
+            row = conn.execute("SELECT abstained FROM app.answers WHERE id = %s", (values.get("answer_id"),)).fetchone()
+        if row is None:
+            return "needs_human"
+        return "abstained" if row["abstained"] else "answered"
+
+    def case_detail(self, user_id: str, case_id: str) -> dict[str, Any]:
+        """A case as the caller may see it: customer name, complaint, confirmed facts and who confirmed them, the
+        case documents they may read (with the text of call notes), and the case's runs."""
+        with self.db.as_user(user_id) as conn:
+            case = conn.execute(
+                "SELECT id, opened_on, app.case_customer_name(id) AS customer FROM app.cases WHERE id = %s", (case_id,)
+            ).fetchone()
+            if case is None:
+                raise NotFound(case_id)
+            k = conn.execute(
+                """SELECT body, received_on, confirmed_type, confirmed_event_date, confirmed_at,
+                          app.staff_name(confirmed_by) AS confirmed_by
+                   FROM app.complaints WHERE case_id = %s""",
+                (case_id,),
+            ).fetchone()
+            docs = conn.execute(
+                """SELECT d.id, d.kind, d.title, d.customer_cleared,
+                          CASE WHEN d.kind = 'call_notes'
+                               THEN (SELECT string_agg(c.text, E'\n\n' ORDER BY c.ord) FROM app.chunks c
+                                     WHERE c.document_id = d.id) END AS text
+                   FROM app.documents d WHERE d.case_id = %s ORDER BY d.kind, d.title""",
+                (case_id,),
+            ).fetchall()
+            runs = conn.execute(
+                "SELECT id, status, created_at FROM app.runs WHERE case_id = %s ORDER BY created_at DESC", (case_id,)
+            ).fetchall()
+        return {
+            "id": str(case["id"]),
+            "opened_on": case["opened_on"].isoformat(),
+            "customer": case["customer"],
+            "complaint": None
+            if k is None
+            else {
+                "body": k["body"],
+                "received_on": k["received_on"].isoformat(),
+                "confirmed_type": k["confirmed_type"],
+                "confirmed_event_date": k["confirmed_event_date"] and k["confirmed_event_date"].isoformat(),
+                "confirmed_by": k["confirmed_by"],
+                "confirmed_at": k["confirmed_at"] and k["confirmed_at"].isoformat(),
+            },
+            "documents": [
+                {
+                    "id": str(d["id"]),
+                    "kind": d["kind"],
+                    "title": d["title"],
+                    "customer_cleared": d["customer_cleared"],
+                    "text": _display_text(d["title"], d["text"]),
+                }
+                for d in docs
+            ],
+            "runs": [
+                {"id": str(r["id"]), "status": r["status"], "created_at": r["created_at"].isoformat()} for r in runs
+            ],
+        }
+
+    def status(self, user_id: str, run_id: str) -> RunView:
+        """The run's state as the caller may see it; reads no document text."""
+        run = self._run(user_id, run_id)
+        snapshot = self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}})
+        waiting = next((i.value.get("kind") for t in snapshot.tasks for i in t.interrupts), None)
+        v = snapshot.values
+        view = RunView(str(run["id"]), run["status"], v.get("outcome"), waiting, None, None, v.get("verify_result"))
+        view.case_id = str(run["case_id"]) if run["case_id"] else None
+        return view
+
+    def recover(self, user_id: str, run_id: str) -> RunView:
+        """Continue a run that stopped on an error or crash, from its last checkpoint, as `user_id`."""
+        return self._invoke(user_id, self._run(user_id, run_id), None)
+
+    # ---- policy questions -----------------------------------------------------------------------------------
+
+    def ask(
+        self, user_id: str, question: str, as_of: date, workflow: Literal["policy_qa", "policy_qa_agent"] = "policy_qa"
+    ) -> RunView:
+        run_id, question_id = str(uuid4()), str(uuid4())
+        with self.db.as_user(user_id) as conn:
+            conn.execute(
+                """INSERT INTO app.runs (id, owner_id, thread_id, workflow, status, started_by)
+                   VALUES (%s, %s, %s, %s, 'running', %s)""",
+                (run_id, user_id, str(uuid4()), workflow, user_id),
+            )
+            conn.execute(
+                "INSERT INTO app.questions (id, run_id, user_id, body, as_of) VALUES (%s, %s, %s, %s, %s)",
+                (question_id, run_id, user_id, question, as_of),
+            )
+        run = self._run(user_id, run_id)
+        return self._invoke(user_id, run, {"run_id": run_id, "question_id": question_id, "attempt": 0})
+
+    def answer_text(self, user_id: str, answer_id: str) -> dict[str, Any] | None:
+        with self.db.as_user(user_id) as conn:
+            return conn.execute(
+                "SELECT abstained, body, claims, source_document_ids FROM app.answers WHERE id = %s", (answer_id,)
+            ).fetchone()
+
+    # ---- complaints -----------------------------------------------------------------------------------------
+
+    def start_complaint(self, user_id: str, case_id: str) -> RunView:
+        run_id = str(uuid4())
+        with self.db.as_user(user_id) as conn:
+            conn.execute(
+                """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
+                   VALUES (%s, %s, %s, %s, 'complaint', 'running', %s)""",
+                (run_id, case_id, user_id, str(uuid4()), user_id),
+            )
+        run = self._run(user_id, run_id)
+        return self._invoke(user_id, run, {"run_id": run_id, "case_id": str(case_id), "attempt": 0})
+
+    def proposed_facts(self, user_id: str, run_id: str) -> dict[str, Any]:
+        run = self._run(user_id, run_id)
+        values = self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}}).values
+        return {"complaint_type": values.get("complaint_type"), "event_date": values.get("proposed_event_date")}
+
+    def confirm_facts(self, user_id: str, run_id: str, complaint_type: str, event_date: date) -> RunView:
+        run = self._run(user_id, run_id)
+        if run["status"] != "waiting":
+            raise WrongState(run_id)
+        with self.db.as_user(user_id) as conn:
+            n = conn.execute(
+                "UPDATE app.complaints SET confirmed_type = %s, confirmed_event_date = %s WHERE case_id = %s",
+                (complaint_type, event_date, run["case_id"]),
+            ).rowcount
+        if n != 1:
+            raise NotFound(run_id)
+        return self._invoke(user_id, run, Command(resume={"kind": "confirm_facts"}))
+
+    def decide(self, user_id: str, run_id: str, decision: Literal["approve", "reject"]) -> RunView:
+        """Records the decision as the approver (the database checks role, author, hash and access), then
+        resumes the run as them."""
+        run = self._run(user_id, run_id)
+        if run["status"] != "waiting":
+            raise WrongState(run_id)
+        with self.db.as_user(user_id) as conn:
+            draft = conn.execute(
+                "SELECT id, sha256 FROM app.drafts WHERE run_id = %s ORDER BY version DESC LIMIT 1", (run_id,)
+            ).fetchone()
+            if draft is None:
+                raise NotFound(run_id)
+            conn.execute(
+                """INSERT INTO app.approvals (id, draft_id, case_id, sha256, approver_id, decision)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                (str(uuid4()), draft["id"], run["case_id"], draft["sha256"], user_id, decision),
+            )
+        return self._invoke(user_id, run, Command(resume={"kind": "approve"}))
+
+    def draft_text(self, user_id: str, run_id: str) -> dict[str, Any] | None:
+        self._run(user_id, run_id)
+        with self.db.as_user(user_id) as conn:
+            return conn.execute(
+                """SELECT id, version, body, sha256, source_document_ids FROM app.drafts WHERE run_id = %s
+                   ORDER BY version DESC LIMIT 1""",
+                (run_id,),
+            ).fetchone()

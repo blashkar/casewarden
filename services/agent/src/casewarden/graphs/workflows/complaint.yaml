@@ -1,0 +1,12 @@
+# Reply to a customer complaint: the officer confirms the facts, the letter quotes the policy in force on the
+# confirmed date, a manager who is not the author approves it, and it is queued once.
+name: complaint
+nodes:
+  classify: {type: model_extract}
+  confirm_facts: {type: human, kind: confirm_facts}
+  retrieve: {type: retrieve, purpose: customer_letter, as_of: confirmed_event_date}
+  draft: {type: model_cited}
+  verify: {type: verify_citations, retries: 1, retry_to: draft}
+  approve: {type: human, kind: approve}
+  enqueue: {type: enqueue_letter}
+chain: [classify, confirm_facts, retrieve, draft, verify, approve, enqueue]

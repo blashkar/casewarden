@@ -1,0 +1,7 @@
+# Answer a staff question from the policies and case documents the asker may read, or abstain.
+name: policy_qa
+nodes:
+  retrieve: {type: retrieve, purpose: internal, as_of: question}
+  answer: {type: model_answer}
+  verify: {type: verify_citations, retries: 1, retry_to: answer}
+chain: [retrieve, answer, verify]

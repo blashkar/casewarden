@@ -1,0 +1,6 @@
+# The same question answered by a tool-calling agent that searches as often as it needs, within a step limit.
+name: policy_qa_agent
+nodes:
+  answer: {type: agent_answer, max_steps: 6}
+  verify: {type: verify_citations, retries: 1, retry_to: answer}
+chain: [answer, verify]
