@@ -1,7 +1,7 @@
 AGENT := services/agent
 UV := uv --directory $(AGENT)
 
-.PHONY: help hooks check private up db down reset corpus seed lint format test test-rls web
+.PHONY: help hooks check private up db down reset corpus seed lint format test test-rls web e2e e2e-update
 
 help:
 	@echo "make up       build and start the whole stack (needs .env, see .env.example); web on :3000"
@@ -60,5 +60,21 @@ private:
 
 web:
 	cd apps/web && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build
+
+# The UX regression suite, inside the pinned Playwright image on the stack's network (make up first). It reseeds
+# the stack and starts the agent-down web service used by the outage test. E2E_ARGS passes extra options.
+PLAYWRIGHT_IMAGE := mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+E2E_ENV = -e CI -e POSTGRES_PASSWORD -e CW_WEB_SESSION_SECRET -e CW_WEB_URL=http://web:3000 \
+	-e CW_WEB_DOWN_URL=http://web-agent-down:3000 -e CW_E2E_DB_HOST=db -e CW_E2E_DB_PORT=5432
+
+e2e:
+	docker compose --profile e2e up -d --wait
+	docker compose run --rm setup > /dev/null
+	set -a; [ -f .env ] && . ./.env; set +a; \
+	docker run --rm --network casewarden_default --ipc=host $(E2E_ENV) -v "$$PWD/apps/web":/work -w /work \
+		$(PLAYWRIGHT_IMAGE) npx playwright test $(E2E_ARGS)
+
+e2e-update:
+	$(MAKE) e2e E2E_ARGS="--update-snapshots"
 
 check: lint test private web
