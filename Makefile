@@ -1,7 +1,7 @@
 AGENT := services/agent
 UV := uv --directory $(AGENT)
 
-.PHONY: help hooks check private up db down reset corpus seed corpus-eval eval-db lint format test test-rls web e2e e2e-update
+.PHONY: help hooks up db e2e e2e-update down reset corpus corpus-eval eval-db seed check lint format test test-rls private web
 
 help:
 	@echo "make up       build and start the whole stack (needs .env, see .env.example); web on :3000"
@@ -74,6 +74,7 @@ private:
 	scripts/check-private.sh
 	scripts/check-review-ids-test.sh
 	scripts/check-review-ids.sh
+	python3 scripts/check-readme-results.py
 
 web:
 	cd apps/web && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build
