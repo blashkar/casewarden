@@ -1,0 +1,287 @@
+"""The agent service's HTTP API.
+
+Identity comes only from a short-lived signed token (HS256, audience `agent`, at most 60 seconds, subject = user
+id) that the web app mints for its logged-in user; no request field can name another user. Run ids are looked up
+under the caller's permissions, so a run they cannot see is a 404, the same as one that does not exist. Errors
+carry codes, never document text.
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+from datetime import date, timedelta
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+import jwt
+import psycopg
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field, field_validator
+
+from . import retrieval, telemetry
+from .checkpoints import postgres_checkpointer
+from .config import REPO, settings
+from .db import Database
+from .embed import make_embedder
+from .models import make_model
+from .service import NotFound, RunView, Service, WrongState
+
+AUDIENCE = "agent"
+# Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
+# fails tests/test_api.py::test_every_route_is_classified until it is listed here or in NO_CONTENT_ROUTES.
+CONTENT_ROUTES = {("POST", "/questions"), ("GET", "/runs/{run_id}/draft"), ("GET", "/cases/{case_id}")}
+NO_CONTENT_ROUTES = {
+    ("GET", "/health"),
+    ("GET", "/me"),
+    ("GET", "/cases"),
+    ("POST", "/complaints"),
+    ("GET", "/runs/{run_id}"),
+    ("GET", "/runs/{run_id}/facts"),
+    ("POST", "/runs/{run_id}/facts"),
+    ("POST", "/runs/{run_id}/decision"),
+}
+MAX_TTL = 60
+
+
+def mint_token(user_id: str, secret: str, ttl: int = MAX_TTL, now: float | None = None) -> str:
+    now = time.time() if now is None else now
+    return jwt.encode({"sub": str(user_id), "aud": AUDIENCE, "iat": int(now), "exp": int(now) + ttl}, secret, "HS256")
+
+
+def verify_token(token: str, secret: str) -> str:
+    try:
+        claims = jwt.decode(
+            token, secret, algorithms=["HS256"], audience=AUDIENCE, options={"require": ["sub", "exp", "iat", "aud"]}
+        )
+    except jwt.PyJWTError as e:
+        raise HTTPException(401, "invalid_token") from e
+    if claims["exp"] - claims["iat"] > MAX_TTL:
+        raise HTTPException(401, "token_lifetime_too_long")
+    try:
+        return str(UUID(claims["sub"]))
+    except ValueError as e:
+        raise HTTPException(401, "invalid_subject") from e
+
+
+# ---- request and response bodies ------------------------------------------------------------------------------
+
+
+def as_of_in_range(d: date) -> bool:
+    """Policies are dated; a date far outside the library's range is a mistake, not a question."""
+    return date(2000, 1, 1) <= d <= date.today() + timedelta(days=365)
+
+
+class Question(BaseModel):
+    question: str = Field(min_length=3, max_length=2000)
+    as_of: date
+    mode: Literal["pipeline", "agent"] = "pipeline"
+
+    @field_validator("as_of")
+    @classmethod
+    def sane_date(cls, v: date) -> date:
+        if not as_of_in_range(v):
+            raise ValueError("as_of must be between 2000-01-01 and one year from today")
+        return v
+
+
+class StartComplaint(BaseModel):
+    case_id: UUID
+
+
+class Facts(BaseModel):
+    complaint_type: Literal["transfer_scam", "account_fees", "card_disputes", "other"]
+    event_date: date
+
+    @field_validator("event_date")
+    @classmethod
+    def sane_date(cls, v: date) -> date:
+        if not as_of_in_range(v):
+            raise ValueError("event_date must be between 2000-01-01 and one year from today")
+        return v
+
+
+class Decision(BaseModel):
+    decision: Literal["approve", "reject"]
+
+
+def view(v: RunView) -> dict[str, Any]:
+    return {
+        "run_id": v.run_id,
+        "status": v.status,
+        "outcome": v.outcome,
+        "waiting_for": v.waiting_for,
+        "verify_result": v.verify_result,
+    }
+
+
+# ---- app ----------------------------------------------------------------------------------------------------------
+
+
+_bearer = HTTPBearer(auto_error=False)
+
+
+def current_user(request: Request, creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> str:
+    if creds is None:
+        raise HTTPException(401, "missing_token")
+    return verify_token(creds.credentials, request.app.state.token_secret)
+
+
+User = Annotated[str, Depends(current_user)]
+
+
+def create_app(service: Service, secret: str) -> FastAPI:
+    app = FastAPI(title="casewarden agent service", version="0.1.0")
+    app.state.token_secret = secret
+    app.middleware("http")(telemetry.http_middleware())
+
+    @app.exception_handler(NotFound)
+    def not_found(_: Request, __: NotFound) -> JSONResponse:
+        return JSONResponse({"detail": "not_found"}, 404)
+
+    @app.exception_handler(WrongState)
+    def wrong_state(_: Request, __: WrongState) -> JSONResponse:
+        return JSONResponse({"detail": "wrong_state"}, 409)
+
+    @app.exception_handler(psycopg.errors.InsufficientPrivilege)
+    def forbidden(_: Request, __: Exception) -> JSONResponse:
+        return JSONResponse({"detail": "forbidden"}, 403)
+
+    @app.exception_handler(psycopg.errors.CheckViolation)
+    def refused(_: Request, e: psycopg.errors.CheckViolation) -> JSONResponse:
+        # The database's own messages name rules, never content (see 002_rls.sql).
+        return JSONResponse({"detail": "refused", "rule": str(e.diag.message_primary or "")}, 409)
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "model": service.model.name}
+
+    @app.get("/me")
+    def me(uid: User) -> dict[str, Any]:
+        with service.db.as_user(uid) as conn:
+            row = conn.execute("SELECT id, handle, display_name, groups FROM app.whoami()").fetchone()
+        if row is None:
+            raise HTTPException(401, "unknown_user")
+        return {"id": str(row["id"]), "handle": row["handle"], "name": row["display_name"], "groups": row["groups"]}
+
+    @app.get("/cases")
+    def cases(uid: User) -> list[dict[str, Any]]:
+        with service.db.as_user(uid) as conn:
+            rows = conn.execute(
+                """SELECT c.id, c.opened_on, k.confirmed_type,
+                          (SELECT r.id FROM app.runs r WHERE r.case_id = c.id
+                           ORDER BY r.created_at DESC LIMIT 1) AS run_id
+                   FROM app.cases c LEFT JOIN app.complaints k ON k.case_id = c.id ORDER BY c.opened_on DESC"""
+            ).fetchall()
+        return [
+            {"id": str(r["id"]), "opened_on": r["opened_on"].isoformat(), "run_id": r["run_id"] and str(r["run_id"])}
+            for r in rows
+        ]
+
+    @app.post("/questions")
+    def ask(body: Question, uid: User) -> dict[str, Any]:
+        wf: Literal["policy_qa", "policy_qa_agent"] = "policy_qa_agent" if body.mode == "agent" else "policy_qa"
+        v = service.ask(uid, body.question, body.as_of, wf)
+        # An answer whose citations did not verify is not shown; the run is handed to a person.
+        answer = service.answer_text(uid, v.answer_id) if v.answer_id and v.verify_result == "ok" else None
+        if answer is not None:
+            with service.db.as_user(uid) as conn:
+                retrieval.record_reads(conn, uid, "api", {str(d) for d in answer["source_document_ids"]})
+        return view(v) | {"answer": _answer(service, uid, answer)}
+
+    @app.post("/complaints")
+    def start(body: StartComplaint, uid: User) -> dict[str, Any]:
+        return view(service.start_complaint(uid, str(body.case_id)))
+
+    @app.get("/cases/{case_id}")
+    def case_detail(case_id: UUID, uid: User) -> dict[str, Any]:
+        detail = service.case_detail(uid, str(case_id))
+        with service.db.as_user(uid) as conn:
+            retrieval.record_reads(
+                conn,
+                uid,
+                "api",
+                {d["id"] for d in detail["documents"] if d["text"] is not None},
+                complaint_of_case=detail["id"] if detail["complaint"] else None,
+            )
+        return detail
+
+    @app.get("/runs/{run_id}")
+    def run_status(run_id: UUID, uid: User) -> dict[str, Any]:
+        v = service.status(uid, str(run_id))
+        return view(v) | {"case_id": v.case_id}
+
+    @app.get("/runs/{run_id}/facts")
+    def proposed(run_id: UUID, uid: User) -> dict[str, Any]:
+        return service.proposed_facts(uid, str(run_id))
+
+    @app.post("/runs/{run_id}/facts")
+    def confirm(run_id: UUID, body: Facts, uid: User) -> dict[str, Any]:
+        return view(service.confirm_facts(uid, str(run_id), body.complaint_type, body.event_date))
+
+    @app.get("/runs/{run_id}/draft")
+    def draft(run_id: UUID, uid: User) -> dict[str, Any]:
+        d = service.draft_text(uid, str(run_id))
+        if d is None:
+            raise NotFound(str(run_id))
+        with service.db.as_user(uid) as conn:
+            retrieval.record_reads(conn, uid, "api", {str(x) for x in d["source_document_ids"]})
+        return {"draft_id": str(d["id"]), "version": d["version"], "body": d["body"], "sha256": d["sha256"]}
+
+    @app.post("/runs/{run_id}/decision")
+    def decide(run_id: UUID, body: Decision, uid: User) -> dict[str, Any]:
+        return view(service.decide(uid, str(run_id), body.decision))
+
+    return app
+
+
+def _answer(service: Service, uid: str, row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    sources = []
+    if row["claims"]:
+        with service.db.as_user(uid) as conn:
+            titles = {
+                str(r["id"]): r["title"]
+                for r in conn.execute(
+                    "SELECT id, title FROM app.documents WHERE id = ANY(%s::uuid[])", (row["source_document_ids"],)
+                )
+            }
+        sources = [{"document_id": k, "title": v} for k, v in titles.items()]
+    # The verified quotes are the answer. The model's own wording is returned as a summary and labelled
+    # unverified: quote checks prove the words exist in the source, not that the summary follows from them.
+    return {
+        "abstained": row["abstained"],
+        "quotes": [c["quote"] for c in row["claims"]],
+        "sources": sources,
+        "summary": row["body"],
+        "summary_verified": False,
+    }
+
+
+def build_service() -> Service:
+    s = settings()
+    return Service(
+        Database(s.dsn("cw_app")),
+        make_model(s.model, s.ollama_url, s.ollama_model),
+        make_embedder(s.embedder, s.ollama_url, REPO / ".cache" / "embeddings"),
+        postgres_checkpointer(s.dsn("cw_checkpoint")),
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    import uvicorn
+
+    ap = argparse.ArgumentParser(description="Run the agent service (binds to localhost)")
+    ap.add_argument("--port", type=int, default=8100)
+    # 127.0.0.1 by default; inside a container 0.0.0.0, with compose publishing the port on the host's loopback only.
+    ap.add_argument("--host", default="127.0.0.1")
+    args = ap.parse_args(argv)
+    telemetry.setup("casewarden-api")
+    uvicorn.run(create_app(build_service(), settings().token_secret), host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()

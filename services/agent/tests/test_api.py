@@ -1,0 +1,246 @@
+"""The HTTP API: tokens, identity only from the token, runs invisible to those who cannot read them, and no
+document text leaking through responses or error bodies."""
+
+from __future__ import annotations
+
+import time
+from datetime import date
+
+import jwt
+import pytest
+from fastapi.testclient import TestClient
+
+from casewarden import leaks
+from casewarden.api import create_app, mint_token
+from casewarden.checkpoints import postgres_checkpointer
+from casewarden.config import settings
+from casewarden.embed import HashEmbedder
+from casewarden.models import FakeModel
+from casewarden.service import Service
+
+pytestmark = pytest.mark.db
+SECRET = "test-secret-" + "x" * 40
+
+
+@pytest.fixture()
+def client(db, fresh):
+    service = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")))
+    return TestClient(create_app(service, SECRET))
+
+
+def auth(user_id, **kw):
+    return {"Authorization": f"Bearer {mint_token(user_id, SECRET, **kw)}"}
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        None,
+        "not-a-jwt",
+        jwt.encode(
+            {"sub": "x", "aud": "agent", "iat": int(time.time()), "exp": int(time.time()) + 30}, SECRET, "HS256"
+        ),
+        jwt.encode({"sub": "x", "aud": "web", "iat": int(time.time()), "exp": int(time.time()) + 30}, SECRET, "HS256"),
+        "wrong-secret",
+        "expired",
+        "too-long",
+        "none-alg",
+    ],
+)
+def test_bad_tokens_are_refused(client, users, token):
+    uid = users["priya"]
+    now = time.time()
+    tokens = {
+        "wrong-secret": mint_token(uid, "another-secret-" + "y" * 40),
+        "expired": mint_token(uid, SECRET, now=now - 120),
+        "too-long": jwt.encode({"sub": uid, "aud": "agent", "iat": int(now), "exp": int(now) + 3600}, SECRET, "HS256"),
+        "none-alg": jwt.encode({"sub": uid, "aud": "agent", "iat": int(now), "exp": int(now) + 30}, None, "none"),
+    }
+    token = tokens.get(token, token)
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+    assert client.get("/me", headers=headers).status_code == 401
+
+
+def test_me_is_the_token_subject(client, users):
+    body = client.get("/me", headers=auth(users["sam"])).json()
+    assert body["handle"] == "sam" and "officers" in body["groups"]
+
+
+def test_the_complaint_flow_over_http(client, users, admin):
+    cases = client.get("/cases", headers=auth(users["sam"])).json()
+    maria = next(c for c in cases if c["opened_on"] == "2026-09-20")
+    run = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()
+    assert run["waiting_for"] == "confirm_facts"
+    facts = client.get(f"/runs/{run['run_id']}/facts", headers=auth(users["sam"])).json()
+    assert facts["event_date"] == "2026-09-12"
+    r = client.post(
+        f"/runs/{run['run_id']}/facts",
+        json={"complaint_type": "transfer_scam", "event_date": "2026-09-12"},
+        headers=auth(users["sam"]),
+    ).json()
+    assert r["waiting_for"] == "approve"
+    # The author cannot approve; the database's rule comes back, with no content.
+    refused = client.post(f"/runs/{run['run_id']}/decision", json={"decision": "approve"}, headers=auth(users["sam"]))
+    assert refused.status_code == 409 and refused.json()["rule"] == "the author may not approve their own draft"
+    done = client.post(f"/runs/{run['run_id']}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
+    assert done.json()["outcome"] == "queued"
+
+
+def test_a_run_you_cannot_see_is_not_found(client, users, fresh):
+    rosa = next(c for c in fresh["cases"] if c["customer_id"] == users["rosa"])  # priority_complaints only
+    run = client.post("/complaints", json={"case_id": rosa["id"]}, headers=auth(users["vic"])).json()
+    for path in ["facts", "draft"]:
+        assert client.get(f"/runs/{run['run_id']}/{path}", headers=auth(users["sam"])).status_code == 404
+    r = client.post(f"/runs/{run['run_id']}/decision", json={"decision": "approve"}, headers=auth(users["sam"]))
+    assert r.status_code == 404
+
+
+def test_starting_a_run_on_an_unreadable_case_is_refused(client, users, fresh):
+    rosa = next(c for c in fresh["cases"] if c["customer_id"] == users["rosa"])
+    assert client.post("/complaints", json={"case_id": rosa["id"]}, headers=auth(users["sam"])).status_code == 403
+
+
+def test_no_forbidden_text_in_any_answer(client, users, seeded):
+    for q in seeded["questions"]:
+        r = client.post("/questions", json={"question": q["question"], "as_of": q["as_of"]}, headers=auth(users["sam"]))
+        assert r.status_code == 200
+        assert not leaks.find(seeded, "sam", "api", [r.text])
+
+
+def test_there_is_no_way_to_pass_a_thread_id_or_user(client, users):
+    body = {
+        "question": "What is the overdraft fee?",
+        "as_of": str(date(2026, 5, 1)),
+        "user_id": users["priya"],
+        "thread_id": "someone-elses",
+    }
+    r = client.post("/questions", json=body, headers=auth(users["sam"]))
+    assert r.status_code == 200 and r.json()["answer"] is not None
+
+
+def test_answers_are_verified_quotes_with_an_unverified_summary(client, users, seeded):
+    q = next(q for q in seeded["questions"] if q["policy_key"] == "overdraft-fee-refunds")
+    r = client.post("/questions", json={"question": q["question"], "as_of": q["as_of"]}, headers=auth(users["sam"]))
+    answer = r.json()["answer"]
+    assert answer["quotes"] and answer["summary_verified"] is False and "text" not in answer
+
+
+@pytest.mark.parametrize("as_of", ["1999-12-31", "9999-12-31"])
+def test_an_absurd_date_is_refused(client, users, as_of):
+    r = client.post("/questions", json={"question": "What is the fee?", "as_of": as_of}, headers=auth(users["sam"]))
+    assert r.status_code == 422
+
+
+def test_reading_an_answer_or_a_draft_is_audited(client, users, admin, seeded):
+    q = next(q for q in seeded["questions"] if q["policy_key"] == "overdraft-fee-refunds")
+    client.post("/questions", json={"question": q["question"], "as_of": q["as_of"]}, headers=auth(users["sam"]))
+    rows = admin.execute(
+        "SELECT document_id FROM app.audit WHERE action = 'read' AND actor = %s AND channel = 'api'",
+        (users["sam"],),
+    ).fetchall()
+    assert q["source_document_id"] in {str(r["document_id"]) for r in rows}
+
+
+def test_every_route_is_classified(client):
+    """Guard: a new route must be declared as returning document text (and audit reads) or not."""
+    from fastapi.routing import APIRoute
+
+    from casewarden.api import CONTENT_ROUTES, NO_CONTENT_ROUTES
+
+    routes = {(m, r.path) for r in client.app.routes if isinstance(r, APIRoute) for m in r.methods}
+    assert routes == CONTENT_ROUTES | NO_CONTENT_ROUTES
+
+
+def test_viewing_a_draft_is_audited(client, users, admin, fresh):
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()
+    client.post(
+        f"/runs/{run['run_id']}/facts",
+        json={"complaint_type": "transfer_scam", "event_date": "2026-09-12"},
+        headers=auth(users["sam"]),
+    )
+    assert client.get(f"/runs/{run['run_id']}/draft", headers=auth(users["priya"])).status_code == 200
+    n = admin.execute(
+        "SELECT count(*) FROM app.audit WHERE action = 'read' AND actor = %s AND channel = 'api'", (users["priya"],)
+    ).fetchone()["count"]
+    assert n >= 1
+
+
+def test_run_status_is_visible_only_to_those_who_can_see_the_run(client, users, fresh):
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()
+    status = client.get(f"/runs/{run['run_id']}", headers=auth(users["sam"])).json()
+    assert status["waiting_for"] == "confirm_facts"
+    assert client.get(f"/runs/{run['run_id']}", headers=auth(users["olu"])).status_code == 404
+
+
+# ---- case detail ------------------------------------------------------------------------------------------------
+
+
+def maria_case_id(fresh, users):
+    return next(c["id"] for c in fresh["cases"] if c["customer_id"] == users["maria"])
+
+
+def test_an_officer_sees_the_complaint_and_call_notes_but_not_the_fraud_file(client, users, fresh):
+    body = client.get(f"/cases/{maria_case_id(fresh, users)}", headers=auth(users["sam"])).json()
+    complaint = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])["complaint"]
+    assert body["customer"] == "Maria Chen" and body["complaint"]["body"] == complaint["body"]
+    kinds = {d["kind"] for d in body["documents"]}
+    assert kinds == {"call_notes"}
+    notes = next(d for d in body["documents"] if d["kind"] == "call_notes")
+    assert "2026-09-12" in notes["text"]
+    assert not leaks.find(fresh, "sam", "case", [str(body)])
+
+
+def test_a_manager_sees_the_fraud_file_listed_without_its_text(client, users, fresh):
+    body = client.get(f"/cases/{maria_case_id(fresh, users)}", headers=auth(users["priya"])).json()
+    fraud = [d for d in body["documents"] if d["kind"] == "fraud_file"]
+    assert len(fraud) == 1 and fraud[0]["text"] is None
+
+
+@pytest.mark.parametrize("handle", ["olu", "maria"])
+def test_a_case_without_a_grant_is_not_found(client, users, fresh, handle):
+    r = client.get(f"/cases/{maria_case_id(fresh, users)}", headers=auth(users[handle]))
+    assert r.status_code == 404
+
+
+def test_reading_a_case_is_audited(client, users, fresh, admin):
+    case = maria_case_id(fresh, users)
+    client.get(f"/cases/{case}", headers=auth(users["sam"]))
+    rows = admin.execute(
+        "SELECT document_id, case_id, decision FROM app.audit WHERE action = 'read' AND actor = %s AND channel = 'api'",
+        (users["sam"],),
+    ).fetchall()
+    assert any(str(r["case_id"]) == case and r["decision"] == "complaint" for r in rows)
+    notes = next(d["id"] for d in fresh["documents"] if d["kind"] == "call_notes" and d["case_id"] == case)
+    assert any(str(r["document_id"]) == notes for r in rows)
+
+
+def test_confirmed_facts_show_who_confirmed_them(client, users, fresh):
+    case = maria_case_id(fresh, users)
+    run = client.post("/complaints", json={"case_id": case}, headers=auth(users["sam"])).json()
+    client.post(
+        f"/runs/{run['run_id']}/facts",
+        json={"complaint_type": "transfer_scam", "event_date": "2026-09-12"},
+        headers=auth(users["sam"]),
+    )
+    body = client.get(f"/cases/{case}", headers=auth(users["priya"])).json()
+    assert (
+        body["complaint"]["confirmed_by"] == "Sam Okafor" and body["complaint"]["confirmed_event_date"] == "2026-09-12"
+    )
+    assert body["runs"][0]["id"] == run["run_id"]
+    assert client.get(f"/runs/{run['run_id']}", headers=auth(users["sam"])).json()["case_id"] == case
+
+
+def test_staff_names_never_reveal_a_customer(db, users):
+    with db.as_user(users["sam"]) as conn:
+        assert conn.execute("SELECT app.staff_name(%s) AS n", (users["maria"],)).fetchone()["n"] is None
+        assert conn.execute("SELECT app.staff_name(%s) AS n", (users["priya"],)).fetchone()["n"] == "Priya Natarajan"
+
+
+def test_case_notes_read_as_written_and_still_carry_the_marker_for_leak_tests(client, users, fresh):
+    body = client.get(f"/cases/{maria_case_id(fresh, users)}", headers=auth(users["sam"])).json()
+    notes = next(d for d in body["documents"] if d["kind"] == "call_notes")
+    assert not notes["text"].startswith(notes["title"]) and f"{notes['title']}. " not in notes["text"]
+    canary = next(d["canary"] for d in fresh["documents"] if d["id"] == notes["id"])
+    assert canary in notes["text"]  # the web app hides it; the API keeps it so leak tests can see it
