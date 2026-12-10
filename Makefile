@@ -1,12 +1,13 @@
 AGENT := services/agent
 UV := uv --directory $(AGENT)
 
-.PHONY: help hooks check private up db down reset corpus seed lint format test test-rls web e2e e2e-update
+.PHONY: help hooks check private up db down reset corpus seed corpus-eval eval-db lint format test test-rls web e2e e2e-update
 
 help:
 	@echo "make up       build and start the whole stack (needs .env, see .env.example); web on :3000"
 	@echo "make db       start only Postgres and migrate, for running tests"
 	@echo "make reset    recreate the database, migrate and seed"
+	@echo "make eval-db  generate the evaluation world and seed the casewarden_eval database with it"
 	@echo "make check    lint and all tests"
 	@echo "make hooks    enable the pre-commit secret and private-data checks"
 
@@ -37,6 +38,22 @@ corpus:
 
 seed:
 	$(UV) run casewarden-seed
+
+# The evaluation world: the core world plus families of near-duplicate documents, many versions, decoys and a
+# hundred cases (corpus/generate_eval.py). It lives in its own database, so the app and the tests keep the core.
+# EVAL_EMBEDDER must match the --embedder of the eval run.
+EVAL_DB := casewarden_eval
+EVAL_EMBEDDER ?= ollama:nomic-embed-text
+
+corpus-eval:
+	python3 corpus/generate_eval.py
+
+eval-db: corpus-eval
+	docker compose up -d --wait db
+	docker compose exec -T db dropdb -U postgres --if-exists --force $(EVAL_DB)
+	docker compose exec -T db createdb -U postgres $(EVAL_DB)
+	CW_DB_NAME=$(EVAL_DB) $(UV) run casewarden-migrate
+	CW_DB_NAME=$(EVAL_DB) $(UV) run casewarden-seed --world $(CURDIR)/corpus/out/world-eval.json --embedder $(EVAL_EMBEDDER)
 
 lint:
 	$(UV) run ruff check src tests
