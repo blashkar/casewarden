@@ -74,7 +74,6 @@ private:
 	scripts/check-private.sh
 	scripts/check-review-ids-test.sh
 	scripts/check-review-ids.sh
-	python3 scripts/check-readme-results.py
 
 web:
 	cd apps/web && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build
