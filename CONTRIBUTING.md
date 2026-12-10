@@ -19,10 +19,11 @@ pull request, since GitHub does not let an author approve their own pull request
 
 ```sh
 make check      # lint, types and tests for the agent service and the web app
-make private    # no private data, results tables match their reports
+make private    # no private data and no review ids in files
 ```
 
-Results tables in the README are generated from evaluation runs and checked by `make private`; never type them.
+Results in the README come from `casewarden-eval` runs; their reports and rows stay local (`evals/results` and
+`evals/runs` are not committed).
 Code, tests and documents describe the design as it is. Review issue ids and the story of how a change came
 about go in the pull request and commit messages; `make private` fails on them.
 Data in this repository is synthetic. Do not add real customer data, credentials, or details of your own machine.

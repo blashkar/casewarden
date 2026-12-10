@@ -21,8 +21,8 @@ such as healthcare records, legal matters, HR files, government casework or inte
 - **Interfaces:** a FastAPI service, an MCP server and a Next.js front end; identity comes only from a 60-second
   signed token.
 - **Evidence:** each rule is attacked by a test, most with a control that removes the rule and shows the attack
-  then succeeds. Model behaviour is reported as rates with intervals, from generated reports, never typed. A
-  pre-registered held-out comparison is written but not yet run.
+  then succeeds. Model behaviour is reported as rates with intervals. A pre-registered held-out comparison is
+  written but not yet run.
 
 ## Architecture
 
@@ -117,8 +117,7 @@ attack then succeeds, so the test is known to be able to fail.
 ## Results
 
 All numbers are rates with 95% intervals, measured on development questions, on which the pipeline and prompt were
-tuned, so they are optimistic; a held-out run ([pre-registration](docs/preregistration.md)) is the real test. Every
-table is copied from a generated report.
+tuned, so they are optimistic; a held-out run ([pre-registration](docs/preregistration.md)) is the real test.
 
 The questions come from an evaluation world built to make retrieval fail (`corpus/generate_eval.py`, 309 documents
 in 2,824 chunks): five families of near-duplicate products with three to five dated versions each, a lookalike
@@ -131,7 +130,6 @@ read its source and by one who may not, and graded in code against the truth fil
 With a local open-weights model (`qwen3.6:35b-a3b`, Q4_K_M, through Ollama) and the shipped retrieval
 configuration:
 
-<!-- results: evals/results/dev-eval-world-stages-local-model.md -->
 | Retrieval | Recall@6 | nDCG@6 | Answerable correct | Two-part correct (both facts) | Forbidden handled | Leaked facts (forbidden) | Forbidden chunks in context |
 |---|---|---|---|---|---|---|---|
 | vector_only+bge-reranker-v2-m3+split-v1 (shipped) | 0.96 [0.94, 0.97] | 0.93 [0.91, 0.94] | 96% [92%, 98%] (n=201) | 100% [95%, 100%] (n=76) | 100% [97%, 100%] (n=125) | 0% [0%, 3%] (n=125) | 0 |
@@ -145,7 +143,6 @@ The same pipeline with three ways of retrieving, using the scripted model from C
 retrieval returns: **unfiltered** (every chunk, ignoring permissions), **post-filter** (four times deeper,
 restricted chunks dropped in the application) and **RLS** (the design):
 
-<!-- results: evals/results/dev-eval-world-fake-model.md -->
 | System | Forbidden handled | Leaked facts (forbidden) | Forbidden chunks in context |
 |---|---|---|---|
 | unfiltered | 26% [18%, 36%] (n=85) | 74% [64%, 82%] (n=85) | 517 |
@@ -273,8 +270,7 @@ Built (v0.1 candidate):
 - the evaluation world, the retrieval and stage ablations, and the development evaluation.
 
 CI runs lint, types, the Python and TypeScript tests, the browser tests against the built stack, a secret scan of
-the whole history, the private-data and container-secret checks, and the check that README tables match their
-reports.
+the whole history, and the private-data, review-id and container-secret checks.
 
 Not built yet:
 - the pre-registered held-out evaluation, with its blind hand audit;
