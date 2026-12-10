@@ -1,0 +1,68 @@
+[project]
+name = "casewarden"
+version = "0.1.0"
+description = "Agent service: permission-aware retrieval and LangGraph workflows over access-controlled documents"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "langgraph>=1.2,<2",
+    "langgraph-checkpoint-postgres>=3.2,<4",
+    "langchain-core>=1.8,<2",
+    "langchain-ollama>=1.2,<2",
+    "fastapi>=0.160",
+    "uvicorn>=0.50",
+    "psycopg[binary,pool]>=3.3,<4",
+    "pydantic>=2.12,<3",
+    "pyjwt>=2.10,<3",
+    "pyyaml>=6",
+    "numpy>=2",
+    "httpx>=0.28",
+    "mcp>=2.0,<3",
+    "opentelemetry-api>=1.40",
+    "opentelemetry-sdk>=1.40",
+    "opentelemetry-exporter-otlp-proto-http>=1.40",
+]
+
+[project.scripts]
+casewarden-migrate = "casewarden.migrate:main"
+casewarden-seed = "casewarden.seed:main"
+casewarden-api = "casewarden.api:main"
+casewarden-mcp = "casewarden.mcp_server:main"
+casewarden-eval = "casewarden.evals:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "ruff>=0.15",
+    "mypy>=2",
+    "hypothesis>=6.140",
+    "types-pyyaml>=6.0.12.20261122",
+]
+# Optional, local evaluation only: the cross-encoder reranker (casewarden.rerank). Not in the Docker images or CI,
+# which use the deterministic stub. Install with `uv sync --group rerank`.
+rerank = ["torch>=2.5", "sentence-transformers>=3.3"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# Cooldown: only resolve releases at least a week old.
+exclude-newer = "2026-11-25T00:00:00Z"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101"]  # asserts in tests
+
+[[tool.mypy.overrides]]
+# The optional `rerank` group; CI type-checks without it.
+module = ["torch", "torch.*", "sentence_transformers", "sentence_transformers.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["db: needs the Postgres from compose.yaml"]

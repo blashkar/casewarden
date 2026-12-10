@@ -11,12 +11,48 @@ permissions:
 jobs:
   agent:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
+    services:
+      db:
+        image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+        env:
+          POSTGRES_PASSWORD: ci-only-admin
+          POSTGRES_DB: casewarden
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d casewarden"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      # Throwaway values for the CI database; nothing real.
+      POSTGRES_PASSWORD: ci-only-admin
+      CW_OWNER_PASSWORD: ci-only-owner
+      CW_APP_PASSWORD: ci-only-app
+      CW_CHECKPOINT_PASSWORD: ci-only-checkpoint
+      CW_DISPATCH_PASSWORD: ci-only-dispatch
+      CW_AUDIT_PASSWORD: ci-only-audit
+      CW_TOKEN_SECRET: ci-only-token-secret-not-used-anywhere-else
+      CW_MODEL: fake
+      CW_EMBEDDER: hash
+      HYPOTHESIS_PROFILE: ci
+      CW_WEB_SESSION_SECRET: ci-only-web-session-secret-not-used-elsewhere
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Private-data and review-id checks
+      - name: Install uv (action and uv version both pinned)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.25"
+      - name: Sync
+        run: uv --directory services/agent sync --locked
+      - name: Lint, format, types
+        run: make lint
+      - name: Migrate and test
+        run: |
+          uv --directory services/agent run casewarden-migrate
+          make test
+      - name: Private-data check
         run: make private
 
   secrets:
