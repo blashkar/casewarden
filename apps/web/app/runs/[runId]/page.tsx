@@ -1,0 +1,108 @@
+import { redirect } from "next/navigation";
+import { agent, AgentError } from "@/lib/agent";
+import { casePath, runPath, uuidOrThrow } from "@/lib/ids";
+import { COMPLAINT_TYPES } from "@/lib/labels";
+import { currentUser } from "@/lib/session";
+import type { CaseDetail, Draft, Facts, RunStatus } from "@/lib/types";
+import { Complaint } from "../../complaint";
+
+const STATUS: Record<string, string> = {
+  confirm_facts: "Waiting for the officer to confirm the facts",
+  approve: "Waiting for a manager's approval",
+  queued: "Approved and queued for sending",
+  needs_human: "Handed to a person: the letter could not be completed automatically",
+};
+import { confirmFacts, decide } from "../../actions";
+
+export const dynamic = "force-dynamic";
+
+
+export default async function Run({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ runId: string }>;
+  searchParams: Promise<{ refused?: string }>;
+}) {
+  const user = await currentUser();
+  if (!user) redirect("/");
+  const { runId: raw } = await params;
+  let runId: string;
+  try {
+    runId = uuidOrThrow(raw);
+  } catch {
+    return <section><h1>Not found</h1></section>;
+  }
+  const { refused } = await searchParams;
+  let draft: Draft | null = null;
+  let facts: Facts | null = null;
+  let run: RunStatus;
+  let detail: CaseDetail | null = null;
+  try {
+    run = await agent<RunStatus>(user, runPath(runId, ""));
+    if (run.case_id) detail = await agent<CaseDetail>(user, casePath(run.case_id));
+    facts = await agent<Facts>(user, runPath(runId, "facts"));
+    draft = await agent<Draft>(user, runPath(runId, "draft")).catch((e) => {
+      if (e instanceof AgentError && e.status === 404) return null;
+      throw e;
+    });
+  } catch (e) {
+    if (e instanceof AgentError && e.status === 404) {
+      return <section><h1>Not found</h1><p className="muted">This run does not exist or you may not see it.</p></section>;
+    }
+    throw e;
+  }
+  const status = STATUS[run.waiting_for ?? run.outcome ?? ""] ?? run.status;
+  return (
+    <>
+      <section>
+        <h1>Complaint run</h1>
+        <p data-testid="run-status">{status}</p>
+        {run.case_id && <a href={`/cases/${run.case_id}`}>Open the case</a>}
+      </section>
+      {refused && <section className="bad">Refused by the database: {refused}</section>}
+      {!draft && run.waiting_for === "confirm_facts" && (
+        <section>
+          <h2>Confirm the facts</h2>
+          <p className="muted">
+            The model proposed the type and date below from this complaint. Check them against it: the letter will
+            quote the policy in force on the date you confirm.
+          </p>
+          {detail && <Complaint detail={detail} />}
+          <form action={confirmFacts}>
+            <input type="hidden" name="run_id" value={runId} />
+            <div className="row">
+              <div>
+                <label htmlFor="complaint_type">Complaint type</label>
+                <select id="complaint_type" name="complaint_type" defaultValue={facts?.complaint_type ?? "other"}>
+                  {Object.entries(COMPLAINT_TYPES).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="event_date">Incident date</label>
+                <input id="event_date" name="event_date" type="date" required defaultValue={facts?.event_date ?? ""} />
+              </div>
+            </div>
+            <button>Confirm and draft</button>
+          </form>
+        </section>
+      )}
+      {draft && (
+        <section>
+          <h2>Draft letter, version {draft.version}</h2>
+          <pre>{draft.body}</pre>
+          <p className="muted">Hash <span data-dynamic>{draft.sha256.slice(0, 12)}</span>. A manager who is not the author approves this exact text.</p>
+          {run.waiting_for === "approve" && <form action={decide} className="row">
+            <input type="hidden" name="run_id" value={runId} />
+            <button name="decision" value="approve">Approve and queue</button>
+            <button name="decision" value="reject" className="secondary">Reject</button>
+          </form>}
+        </section>
+      )}
+    </>
+  );
+}

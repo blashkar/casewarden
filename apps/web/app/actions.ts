@@ -1,0 +1,97 @@
+"use server";
+
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { agent, AgentError } from "@/lib/agent";
+import { cookieSecure } from "@/lib/cookies";
+import { demoUsers } from "@/lib/demo";
+import { runPath, uuidOrThrow } from "@/lib/ids";
+import { setting } from "@/lib/env";
+import { currentUser, SESSION_COOKIE } from "@/lib/session";
+import { signSession } from "@/lib/tokens";
+import type { Answer, RunView } from "@/lib/types";
+
+async function requireUser(): Promise<string> {
+  const user = await currentUser();
+  if (!user) redirect("/");
+  return user;
+}
+
+export async function login(form: FormData): Promise<void> {
+  const id = String(form.get("user") ?? "");
+  if (!demoUsers().some((u) => u.id === id)) redirect("/");
+  const jar = await cookies();
+  jar.set(SESSION_COOKIE, await signSession(id, setting("CW_WEB_SESSION_SECRET")), {
+    httpOnly: true,
+    sameSite: "strict",
+    secure: await secureCookie(),
+    path: "/",
+  });
+  redirect("/");
+}
+
+async function secureCookie(): Promise<boolean> {
+  const h = await headers();
+  return cookieSecure({
+    nodeEnv: process.env.NODE_ENV,
+    insecureFlag: process.env.CW_INSECURE_COOKIE,
+    forwardedProto: h.get("x-forwarded-proto"),
+    origin: h.get("origin"),
+  });
+}
+
+export async function logout(): Promise<void> {
+  (await cookies()).delete(SESSION_COOKIE);
+  redirect("/");
+}
+
+export type AskState = { view?: RunView; answer?: Answer | null; error?: string };
+
+export async function ask(_: AskState, form: FormData): Promise<AskState> {
+  const user = await requireUser();
+  try {
+    const result = await agent<RunView & { answer: Answer | null }>(user, "/questions", {
+      method: "POST",
+      body: {
+        question: String(form.get("question") ?? ""),
+        as_of: String(form.get("as_of") ?? ""),
+        mode: form.get("mode") === "agent" ? "agent" : "pipeline",
+      },
+    });
+    return { view: result, answer: result.answer };
+  } catch (e) {
+    return { error: e instanceof AgentError ? e.detail : "the agent service is unavailable" };
+  }
+}
+
+export async function startComplaint(form: FormData): Promise<void> {
+  const user = await requireUser();
+  const caseId = uuidOrThrow(form.get("case_id"));
+  const run = await agent<RunView>(user, "/complaints", { method: "POST", body: { case_id: caseId } });
+  redirect(`/runs/${uuidOrThrow(run.run_id)}`);
+}
+
+export async function confirmFacts(form: FormData): Promise<void> {
+  const user = await requireUser();
+  const runId = uuidOrThrow(form.get("run_id"));
+  await agent<RunView>(user, runPath(runId, "facts"), {
+    method: "POST",
+    body: { complaint_type: form.get("complaint_type"), event_date: form.get("event_date") },
+  });
+  redirect(`/runs/${runId}`);
+}
+
+export async function decide(form: FormData): Promise<void> {
+  const user = await requireUser();
+  const runId = uuidOrThrow(form.get("run_id"));
+  let note = "";
+  try {
+    await agent<RunView>(user, runPath(runId, "decision"), {
+      method: "POST",
+      body: { decision: form.get("decision") === "approve" ? "approve" : "reject" },
+    });
+  } catch (e) {
+    note = e instanceof AgentError ? e.detail : "error";
+  }
+  redirect(`/runs/${runId}${note ? `?refused=${encodeURIComponent(note)}` : ""}`);
+}

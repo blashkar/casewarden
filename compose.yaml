@@ -1,0 +1,135 @@
+# The whole local stack: `make up`. Every port is published on the host's loopback only.
+# Secrets come from .env (see .env.example), and each service gets only the ones it needs: only setup holds
+# the admin and owner passwords; api and mcp connect as cw_app and cw_checkpoint; web holds no database password.
+# scripts/check-compose-secrets.sh enforces this. The model is the fake unless CW_MODEL=ollama is set there, in which
+# case the services reach Ollama on the host.
+name: casewarden
+
+x-agent: &agent
+  build: { context: ., dockerfile: deploy/agent.Dockerfile }
+  image: casewarden-agent:local
+  volumes:
+    - world:/repo/corpus/out
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  read_only: true
+  # The embedding cache is writable by the service user (uid 10001 in deploy/agent.Dockerfile).
+  tmpfs: [/tmp, "/repo/.cache:uid=10001,gid=10001,mode=0700"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      POSTGRES_DB: casewarden
+    ports:
+      - "127.0.0.1:${CW_DB_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d casewarden"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One shot: roles and migrations, the synthetic world, and the seed. Safe to rerun.
+  setup:
+    <<: *agent
+    environment:
+      <<: &agent-settings
+        CW_DB_HOST: db
+        CW_DB_PORT: "5432"
+        CW_MODEL: ${CW_MODEL:-fake}
+        CW_EMBEDDER: ${CW_EMBEDDER:-hash}
+        CW_OLLAMA_MODEL: ${CW_OLLAMA_MODEL:-}
+        CW_OLLAMA_URL: ${CW_OLLAMA_URL_FROM_CONTAINER:-http://host.docker.internal:11434}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      CW_OWNER_PASSWORD: ${CW_OWNER_PASSWORD:?set it in .env}
+      CW_APP_PASSWORD: ${CW_APP_PASSWORD:?set it in .env}
+      CW_CHECKPOINT_PASSWORD: ${CW_CHECKPOINT_PASSWORD:?set it in .env}
+      CW_DISPATCH_PASSWORD: ${CW_DISPATCH_PASSWORD:?set it in .env}
+      CW_AUDIT_PASSWORD: ${CW_AUDIT_PASSWORD:?set it in .env}
+    command: ["sh", "-c", "casewarden-migrate && python /repo/corpus/generate.py && casewarden-seed"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *agent
+    environment: &service-env
+      <<: *agent-settings
+      CW_APP_PASSWORD: ${CW_APP_PASSWORD:?set it in .env}
+      CW_CHECKPOINT_PASSWORD: ${CW_CHECKPOINT_PASSWORD:?set it in .env}
+      CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
+    command: ["casewarden-api", "--host", "0.0.0.0", "--port", "8100"]
+    ports: ["127.0.0.1:8100:8100"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mcp:
+    <<: *agent
+    environment: *service-env
+    command: ["casewarden-mcp", "--host", "0.0.0.0", "--port", "8200"]
+    ports: ["127.0.0.1:8200:8200"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  web:
+    build: { context: ., dockerfile: deploy/web.Dockerfile }
+    image: casewarden-web:local
+    environment:
+      CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
+      CW_WEB_SESSION_SECRET: ${CW_WEB_SESSION_SECRET:?set it in .env}
+      CW_DEMO_LOGIN: ${CW_DEMO_LOGIN:-0}
+      CW_AGENT_URL: http://api:8100
+      # Demo login in a production build needs this as well as CW_DEMO_LOGIN=1; this stack is local only.
+      CW_LOCAL_DEMO: "1"
+      # Plain http on loopback: the session cookie cannot be Secure here. Never set this in a deployment.
+      CW_INSECURE_COOKIE: "1"
+    volumes:
+      - world:/repo/corpus/out:ro
+    ports: ["127.0.0.1:3000:3000"]
+    read_only: true
+    tmpfs: [/tmp, /repo/apps/web/.next/cache]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # For the UX suite only (`--profile e2e`): the same web image pointed at an agent service that is not there, to
+  # check that an outage shows a friendly error rather than a crash.
+  web-agent-down:
+    profiles: [e2e]
+    image: casewarden-web:local
+    environment:
+      CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
+      CW_WEB_SESSION_SECRET: ${CW_WEB_SESSION_SECRET:?set it in .env}
+      CW_DEMO_LOGIN: ${CW_DEMO_LOGIN:-0}
+      CW_LOCAL_DEMO: "1"
+      # Plain http on loopback: the session cookie cannot be Secure here. Never set this in a deployment.
+      CW_INSECURE_COOKIE: "1"
+      CW_AGENT_URL: http://127.0.0.1:9
+    volumes:
+      - world:/repo/corpus/out:ro
+    read_only: true
+    tmpfs: [/tmp, /repo/apps/web/.next/cache]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      web: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  world:

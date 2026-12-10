@@ -54,6 +54,30 @@ jobs:
           make test
       - name: Private-data check
         run: make private
+      - name: Least privilege per container
+        run: scripts/check-compose-secrets.sh
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Run inside apps/web, where package.json pins pnpm's version and hash; from the repo root corepack would
+      # not see the pin and would fetch whatever pnpm is newest.
+      - name: pnpm via corepack (version and hash pinned in package.json)
+        working-directory: apps/web
+        run: corepack enable && corepack install
+      - name: Typecheck, unit tests, build
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+          pnpm build
 
   secrets:
     runs-on: ubuntu-24.04
