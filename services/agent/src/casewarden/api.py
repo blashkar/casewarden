@@ -25,7 +25,7 @@ from . import retrieval, telemetry
 from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
 from .db import Database
-from .embed import make_embedder
+from .embed import check_embedder, make_embedder
 from .models import make_model
 from .service import NotFound, RunView, Service, WrongState
 
@@ -263,10 +263,17 @@ def _answer(service: Service, uid: str, row: dict[str, Any] | None) -> dict[str,
 
 def build_service() -> Service:
     s = settings()
+    db = Database(s.dsn("cw_app"))
+    embedder = make_embedder(s.embedder, s.ollama_url, REPO / ".cache" / "embeddings")
+    try:
+        check_embedder(db.embed_models(), embedder.name)  # fail at startup, not with quietly poor answers
+    except Exception:
+        db.close()
+        raise
     return Service(
-        Database(s.dsn("cw_app")),
+        db,
         make_model(s.model, s.ollama_url, s.ollama_model),
-        make_embedder(s.embedder, s.ollama_url, REPO / ".cache" / "embeddings"),
+        embedder,
         postgres_checkpointer(s.dsn("cw_checkpoint")),
     )
 

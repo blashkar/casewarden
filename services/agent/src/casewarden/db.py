@@ -38,6 +38,11 @@ class Database:
     def close(self) -> None:
         self.pool.close()
 
+    def embed_models(self) -> set[str]:
+        """The embedding models the stored chunk vectors were made with (names only; no user needed)."""
+        with self.pool.connection() as conn:
+            return {r["m"] for r in conn.execute("SELECT app.embed_models() AS m")}
+
     @contextmanager
     def as_user(self, user_id: UUID | str, purpose: Purpose = "internal") -> Iterator[psycopg.Connection[DictRow]]:
         """One transaction as `user_id` for `purpose`. Commits on success, rolls back on error."""

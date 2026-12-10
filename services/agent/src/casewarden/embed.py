@@ -101,3 +101,19 @@ def make_embedder(spec: str, ollama_url: str = "http://localhost:11434", cache: 
 
 def to_pgvector(v: np.ndarray) -> str:
     return "[" + ",".join(f"{x:.6f}" for x in v) + "]"
+
+
+class EmbedderMismatch(RuntimeError):
+    """The database's vectors were made by another embedding model than the one this process searches with."""
+
+
+def check_embedder(stored: set[str], embedder_name: str) -> None:
+    """Refuse to search vectors made by a different model: the query would be compared with vectors in another
+    space, rank chunks at random, and degrade every answer without an error. An empty database passes."""
+    other = stored - {embedder_name}
+    if other:
+        raise EmbedderMismatch(
+            f"the database's chunks were embedded with {', '.join(sorted(stored))}, but this process is configured "
+            f"for {embedder_name}; set CW_EMBEDDER to match, or re-seed with this embedder (make reset, or "
+            "make eval-db EVAL_EMBEDDER=... for an evaluation database)"
+        )

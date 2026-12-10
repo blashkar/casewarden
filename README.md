@@ -216,6 +216,10 @@ never downloads it. To measure query rewriting, add `--rewrite split-v1` (rules)
 by `CW_MODEL` and `CW_OLLAMA_MODEL`, one call per question). `casewarden-eval stages`, with the same options and
 `--model`, runs every stage end to end with the answering model.
 
+The stored vectors record the embedding model that made them, and the API, the MCP server and evaluation runs
+refuse to start if it differs from `CW_EMBEDDER`; after changing the embedder, re-seed with `make reset` (or
+`docker compose run --rm setup` for the stack).
+
 Tokens last 60 seconds by design. A web front end mints one per request for its logged-in user; an MCP client
 should get a fresh token for each call rather than hold one.
 
