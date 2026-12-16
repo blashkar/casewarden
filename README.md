@@ -282,7 +282,9 @@ Built (v0.1 candidate):
 - the evaluation world, the retrieval and stage ablations, and the development evaluation.
 
 CI runs lint, types, the Python and TypeScript tests, the browser tests against the built stack, a secret scan of
-the whole history, and the private-data, review-id and container-secret checks.
+the whole history, and the private-data, review-id and container-secret checks. CodeQL scans the Python and
+TypeScript code, and Dependabot proposes grouped dependency updates weekly. See [SECURITY.md](SECURITY.md) to
+report a vulnerability.
 
 Not built yet:
 - the pre-registered held-out evaluation, with its blind hand audit;
