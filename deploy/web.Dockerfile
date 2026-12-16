@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS build
 ENV NEXT_TELEMETRY_DISABLED=1
 # pnpm comes from corepack at the version and SHA-512 pinned in package.json's packageManager field.
 RUN corepack enable
@@ -8,7 +8,7 @@ RUN corepack install && pnpm install --frozen-lockfile
 COPY apps/web ./
 RUN pnpm build && pnpm prune --prod
 
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 WORKDIR /repo/apps/web
 COPY --from=build /repo/apps/web ./
