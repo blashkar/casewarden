@@ -271,7 +271,8 @@ def _ranked_one(
         return fused
     hits = read_chunks(conn, fused[: c.rerank_top])
     order = reranking.rerank(reranking.get(c.rerank), query, [h.chunk_id for h in hits], [h.text for h in hits])
-    return order + [i for i in fused[c.rerank_top :] if i not in set(order)]
+    reranked = set(order)
+    return order + [i for i in fused[c.rerank_top :] if i not in reranked]
 
 
 def fused_ids(
