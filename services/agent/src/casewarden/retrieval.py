@@ -3,7 +3,7 @@
 Both searches run as the asking user in one transaction, so the database decides what is visible; nothing here
 filters by permission. Policies are restricted to the version in force on `as_of`; case documents (call notes,
 fraud files) are not dated that way and are always eligible. Vector search is an exact scan for now: with an
-HNSW index, RLS filters after the index walk and can return fewer than k rows (measured in Part C).
+HNSW index, RLS filters after the index walk and can return fewer than k rows.
 """
 
 from __future__ import annotations

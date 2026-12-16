@@ -26,6 +26,21 @@ illustrative; the same model applies to protected documents in any organisation.
 | Dispatcher | Move letters through the outbox; read claimed, still-valid letters | Sending, nothing else |
 | Database owner (migrations) | Change schema and policies | **Trusted** |
 
+## Invariants
+
+The rules the design exists to keep. Code comments, migrations and tests cite them by these ids.
+
+| Id | Invariant | Enforced by |
+|---|---|---|
+| I1 | No query path returns a document or case the user has no grant for. | Forced row-level security on every content table (`002_rls.sql`) |
+| I2 | A customer letter cites only documents cleared for that customer: cleared policies and that customer's own cleared case documents. | The `customer_letter` purpose and `app.letter_sources_ok`, at insert, enqueue, claim and read |
+| I3 | Workflow state holds ids, enums, dates and counters, never text. | Ids-only state ([ADR-0003](adr/0003-state-holds-ids-only.md)); every node re-reads text as the acting user |
+| I4 | A draft is readable only by someone who can read its case and every one of its sources. | The drafts policy and `app.can_read_all` |
+| I5 | A run acts as the user who resumed it, with that user's grants as they are now. | The service loads every run under the caller's RLS; identity is set per transaction |
+| I6 | A letter is approved by a manager who is not its author, at the draft's current hash, while able to read the case and every source. | `check_approval`, a foreign key on the hash, a per-run lock |
+| I7 | A run queues at most one letter, only its latest approved version, and a queued decision is final. | `check_outbox`, a unique draft in the outbox, a per-run lock ([ADR-0002](adr/0002-approval-is-final-once-queued.md)) |
+| I8 | No workflow can queue a letter without a draft, a citation check and a human approval, in that order. | The closed workflow compiler ([ADR-0004](adr/0004-workflow-compiler.md)) |
+
 ## Boundaries and how each threat is handled
 
 | Threat | Mitigation | Evidence |

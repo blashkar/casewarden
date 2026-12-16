@@ -24,6 +24,14 @@ such as healthcare records, legal matters, HR files, government casework or inte
   then succeeds. Model behaviour is reported as rates with intervals. A pre-registered held-out comparison is
   written but not yet run.
 
+<p align="center">
+  <img src="apps/web/e2e/__screenshots__/visual.spec.ts/run-confirm-facts.png" width="640"
+       alt="A complaint run paused for the officer: the model's proposed complaint type and incident date, shown beside the complaint itself, waiting for confirmation">
+</p>
+
+The officer confirms the model's proposed facts with the complaint beside them; the letter will quote the policy in
+force on the confirmed date. (The image is a baseline of the browser regression suite, so it stays current.)
+
 ## Architecture
 
 ```
@@ -261,7 +269,7 @@ step. A test that only passes on its one retry fails the run.
 - [ADR-0006](docs/adr/0006-letter-sources-are-per-case.md) Letter sources are per case
 - [ADR-0007](docs/adr/0007-confirmed-facts.md) Confirmed facts are attributed, audited and bound to the letter
 
-The [threat model](docs/threat-model.md) lists what is not protected, including a compromised agent service,
+The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.
 
 ## Status
