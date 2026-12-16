@@ -26,6 +26,7 @@ from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
 from .db import Database
 from .embed import check_embedder, make_embedder
+from .graphs.nodes import NodeError
 from .models import make_model
 from .service import NotFound, RunView, Service, WrongState
 
@@ -144,6 +145,12 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.exception_handler(WrongState)
     def wrong_state(_: Request, __: WrongState) -> JSONResponse:
         return JSONResponse({"detail": "wrong_state"}, 409)
+
+    @app.exception_handler(NodeError)
+    def stopped(_: Request, e: NodeError) -> JSONResponse:
+        # A workflow step refused to continue (its error codes carry ids only, never content); the run keeps its
+        # last checkpoint and can be retried.
+        return JSONResponse({"detail": "run_stopped", "code": e.code}, 409)
 
     @app.exception_handler(psycopg.errors.InsufficientPrivilege)
     def forbidden(_: Request, __: Exception) -> JSONResponse:
