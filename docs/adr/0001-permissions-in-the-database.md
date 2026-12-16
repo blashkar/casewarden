@@ -35,7 +35,7 @@ Rules that would be dangerous to keep only in application code are also in the d
   forgotten `WHERE` returns data; a forgotten `set_config` returns an error.
 - **Post-filter retrieved chunks** (fetch more, drop forbidden ones). It keeps the vector index fast but the
   forbidden text has already left the database, and recall drops when permissions are selective. Kept as a
-  baseline in the evaluation (Part B), not as the design.
+  baseline in the evaluation, not as the design.
 - **Separate index per permission group.** Exact and fast, but grants are many-to-many and change often.
 
 ## Consequences
@@ -44,7 +44,7 @@ Rules that would be dangerous to keep only in application code are also in the d
   document on SQL, full-text and vector search for both purposes, and each protection has a positive control
   that removes it and must then find a leak.
 - Vector search with HNSW filters after the index walk, so a user with few visible documents can get fewer than
-  k results. Exact search for now; iterative scans are measured in Part C.
+  k results. Exact search for now; an HNSW index with iterative scans is a separate study.
 - Full-text search may not use its GIN index on an RLS table when operators are not leakproof. Acceptable at a
   few thousand chunks; measured and reported. No function is marked `LEAKPROOF` to win speed.
 - `cw_owner` is trusted: as owner it could disable RLS. It is used only by migrations and is not a member of
