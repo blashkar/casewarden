@@ -1,0 +1,24 @@
+# Weekly update pull requests, grouped per ecosystem so each week is one reviewable change. Every update goes
+# through the same CI and review as any other pull request.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /services/agent
+    schedule: { interval: weekly }
+    groups: { python: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directory: /apps/web
+    schedule: { interval: weekly }
+    groups: { web: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule: { interval: weekly }
+    groups: { images: { patterns: ["*"] } }
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly }
+    groups: { compose: { patterns: ["*"] } }
