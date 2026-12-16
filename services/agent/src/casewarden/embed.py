@@ -53,21 +53,28 @@ class HashEmbedder:
 class OllamaEmbedder:
     # The prefixes nomic-embed-text was trained with.
     PREFIXES = {"nomic": ("search_query: ", "search_document: ")}
+    # Embedding the corpus is a batch job; embedding one question happens inside a user's request.
+    DOCUMENTS_TIMEOUT = 600.0
+    QUERY_TIMEOUT = 30.0
 
-    def __init__(self, model: str, url: str, cache: Path | None = None):
+    def __init__(self, model: str, url: str, cache: Path | None = None, transport: httpx.BaseTransport | None = None):
         self.model = model
         self.name = f"ollama:{model}"
         self.url = url.rstrip("/")
         self.cache = cache
+        self.transport = transport  # tests replace the network here
         self.query_prefix, self.doc_prefix = next((p for k, p in self.PREFIXES.items() if k in model), ("", ""))
         if cache:
             cache.mkdir(parents=True, exist_ok=True)
 
-    def _embed(self, texts: list[str]) -> np.ndarray:
+    def _client(self, timeout: float) -> httpx.Client:
+        return httpx.Client(timeout=timeout, transport=self.transport)
+
+    def _embed(self, texts: list[str], timeout: float) -> np.ndarray:
         if not texts:
             return np.empty((0, DIM))
         out: list[list[float]] = []
-        with httpx.Client(timeout=600) as client:
+        with self._client(timeout) as client:
             for i in range(0, len(texts), 32):
                 r = client.post(f"{self.url}/api/embed", json={"model": self.model, "input": texts[i : i + 32]})
                 r.raise_for_status()
@@ -77,18 +84,33 @@ class OllamaEmbedder:
             raise ValueError(f"{self.model} gives {m.shape[1]} dimensions; the schema expects {DIM}")
         return _normalise(m)
 
+    def digest(self) -> str:
+        """The installed model's content digest. A tag such as `nomic-embed-text` can be re-pulled as different
+        weights under the same name, so cached vectors are keyed by the digest, not the name alone."""
+        with self._client(30.0) as client:
+            r = client.get(f"{self.url}/api/tags")
+            r.raise_for_status()
+            models = r.json()["models"]
+        wanted = {self.model, f"{self.model}:latest"}
+        for m in models:
+            if m["name"] in wanted or m.get("model") in wanted:
+                return str(m["digest"])
+        raise ValueError(f"{self.model} is not installed in Ollama; run `ollama pull {self.model}`")
+
     def documents(self, texts: list[str]) -> np.ndarray:
-        key = hashlib.sha256(json.dumps([self.name, self.doc_prefix, texts]).encode()).hexdigest()[:32]
-        path = self.cache / f"{key}.npy" if self.cache else None
-        if path and path.exists():
-            return np.load(path)
-        vectors = self._embed([self.doc_prefix + t for t in texts])
+        path = None
+        if self.cache:
+            key = json.dumps([self.name, self.digest(), self.doc_prefix, texts])
+            path = self.cache / f"{hashlib.sha256(key.encode()).hexdigest()[:32]}.npy"
+            if path.exists():
+                return np.load(path)
+        vectors = self._embed([self.doc_prefix + t for t in texts], self.DOCUMENTS_TIMEOUT)
         if path:
             np.save(path, vectors)
         return vectors
 
     def query(self, text: str) -> np.ndarray:
-        return self._embed([self.query_prefix + text])[0]
+        return self._embed([self.query_prefix + text], self.QUERY_TIMEOUT)[0]
 
 
 def make_embedder(spec: str, ollama_url: str = "http://localhost:11434", cache: Path | None = None) -> Embedder:
