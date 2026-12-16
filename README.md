@@ -286,6 +286,8 @@ step. A test that only passes on its one retry fails the run.
 - [ADR-0005](docs/adr/0005-migrations-before-v0-1.md) Migrations before v0.1
 - [ADR-0006](docs/adr/0006-letter-sources-are-per-case.md) Letter sources are per case
 - [ADR-0007](docs/adr/0007-confirmed-facts.md) Confirmed facts are attributed, audited and bound to the letter
+- [ADR-0008](docs/adr/0008-retrieval-pipeline.md) A measured retrieval pipeline, with the permission boundary before
+  every stage
 
 The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.
@@ -307,7 +309,6 @@ report a vulnerability.
 
 Not built yet:
 - the pre-registered held-out evaluation, with its blind hand audit;
-- a design record for the retrieval pipeline;
 - the injected-letter study;
 - generated TypeScript types from the API's OpenAPI schema (they are hand-written).
 
