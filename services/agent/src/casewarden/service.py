@@ -34,6 +34,11 @@ def _display_text(title: str, text: str | None) -> str | None:
     return "\n\n".join(p.removeprefix(f"{title}. ") for p in text.split("\n\n"))
 
 
+def _waiting_for(snapshot: Any) -> str | None:
+    """The kind of pause a run is at ("confirm_facts" or "approve"), or None if it is not paused."""
+    return next((i.value.get("kind") for t in snapshot.tasks for i in t.interrupts), None)
+
+
 class NotFound(Exception):
     """The run does not exist, or the user may not see it. The two are deliberately the same."""
 
@@ -78,6 +83,15 @@ class Service:
         if run is None:
             raise NotFound(run_id)
         return run
+
+    def _expect_pause(self, run: dict[str, Any], kind: Literal["confirm_facts", "approve"]) -> None:
+        """Refuse an action meant for another pause before anything is written: facts posted while a draft waits
+        for approval would otherwise change the confirmed facts and then fail inside the approval step."""
+        if run["status"] != "waiting" or _waiting_for(self._snapshot(run)) != kind:
+            raise WrongState(str(run["id"]))
+
+    def _snapshot(self, run: dict[str, Any]) -> Any:
+        return self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}})
 
     def _invoke(self, user_id: str, run: dict[str, Any], payload: Any) -> RunView:
         graph = self.graphs[run["workflow"]]
@@ -175,10 +189,11 @@ class Service:
     def status(self, user_id: str, run_id: str) -> RunView:
         """The run's state as the caller may see it; reads no document text."""
         run = self._run(user_id, run_id)
-        snapshot = self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}})
-        waiting = next((i.value.get("kind") for t in snapshot.tasks for i in t.interrupts), None)
+        snapshot = self._snapshot(run)
         v = snapshot.values
-        view = RunView(str(run["id"]), run["status"], v.get("outcome"), waiting, None, None, v.get("verify_result"))
+        view = RunView(
+            str(run["id"]), run["status"], v.get("outcome"), _waiting_for(snapshot), None, None, v.get("verify_result")
+        )
         view.case_id = str(run["case_id"]) if run["case_id"] else None
         return view
 
@@ -231,8 +246,7 @@ class Service:
 
     def confirm_facts(self, user_id: str, run_id: str, complaint_type: str, event_date: date) -> RunView:
         run = self._run(user_id, run_id)
-        if run["status"] != "waiting":
-            raise WrongState(run_id)
+        self._expect_pause(run, "confirm_facts")
         with self.db.as_user(user_id) as conn:
             n = conn.execute(
                 "UPDATE app.complaints SET confirmed_type = %s, confirmed_event_date = %s WHERE case_id = %s",
@@ -246,8 +260,7 @@ class Service:
         """Records the decision as the approver (the database checks role, author, hash and access), then
         resumes the run as them."""
         run = self._run(user_id, run_id)
-        if run["status"] != "waiting":
-            raise WrongState(run_id)
+        self._expect_pause(run, "approve")
         with self.db.as_user(user_id) as conn:
             draft = conn.execute(
                 "SELECT id, sha256 FROM app.drafts WHERE run_id = %s ORDER BY version DESC LIMIT 1", (run_id,)

@@ -15,6 +15,7 @@ from casewarden.api import create_app, mint_token
 from casewarden.checkpoints import postgres_checkpointer
 from casewarden.config import settings
 from casewarden.embed import HashEmbedder
+from casewarden.graphs.nodes import NodeError
 from casewarden.models import FakeModel
 from casewarden.service import Service
 
@@ -84,6 +85,42 @@ def test_the_complaint_flow_over_http(client, users, admin):
     assert refused.status_code == 409 and refused.json()["rule"] == "the author may not approve their own draft"
     done = client.post(f"/runs/{run['run_id']}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
     assert done.json()["outcome"] == "queued"
+
+
+def test_each_pause_accepts_only_its_own_action(client, users, admin):
+    """A run waiting for facts refuses a decision, and one waiting for approval refuses new facts, before anything
+    is written: the facts stay as confirmed and the run can still be approved."""
+    cases = client.get("/cases", headers=auth(users["sam"])).json()
+    maria = next(c for c in cases if c["opened_on"] == "2026-09-20")
+    run = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()
+    early = client.post(f"/runs/{run['run_id']}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
+    assert early.status_code == 409 and early.json() == {"detail": "wrong_state"}
+
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    r = client.post(f"/runs/{run['run_id']}/facts", json=facts, headers=auth(users["sam"])).json()
+    assert r["waiting_for"] == "approve"
+    late = client.post(
+        f"/runs/{run['run_id']}/facts", json=facts | {"event_date": "2026-09-13"}, headers=auth(users["sam"])
+    )
+    assert late.status_code == 409 and late.json() == {"detail": "wrong_state"}
+    row = admin.execute("SELECT confirmed_event_date FROM app.complaints WHERE case_id = %s", (maria["id"],))
+    assert row.fetchone()["confirmed_event_date"] == date(2026, 9, 12)
+
+    done = client.post(f"/runs/{run['run_id']}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
+    assert done.json()["outcome"] == "queued"
+
+
+def test_a_step_that_stops_the_run_is_a_coded_conflict_not_a_server_error(users):
+    class Stopped:
+        model = FakeModel()
+
+        def ask(self, *_: object) -> None:
+            raise NodeError("question_unreadable", "run-1")
+
+    r = TestClient(create_app(Stopped(), SECRET)).post(  # type: ignore[arg-type]
+        "/questions", json={"question": "What is the cap?", "as_of": "2026-09-12"}, headers=auth(users["sam"])
+    )
+    assert r.status_code == 409 and r.json() == {"detail": "run_stopped", "code": "question_unreadable"}
 
 
 def test_a_run_you_cannot_see_is_not_found(client, users, fresh):
