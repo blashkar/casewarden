@@ -44,7 +44,9 @@ Rules that would be dangerous to keep only in application code are also in the d
   document on SQL, full-text and vector search for both purposes, and each protection has a positive control
   that removes it and must then find a leak.
 - Vector search with HNSW filters after the index walk, so a user with few visible documents can get fewer than
-  k results. Exact search for now; an HNSW index with iterative scans is a separate study.
+  k results. pgvector's iterative scan fixes that within a budget that dead index entries use up. Measured on
+  the evaluation world, the index saved no time at this size and lost recall, so search stays exact (README,
+  "A vector index under row-level security").
 - Full-text search may not use its GIN index on an RLS table when operators are not leakproof. Acceptable at a
   few thousand chunks; measured and reported. No function is marked `LEAKPROOF` to win speed.
 - `cw_owner` is trusted: as owner it could disable RLS. It is used only by migrations and is not a member of

@@ -2,8 +2,9 @@
 
 Both searches run as the asking user in one transaction, so the database decides what is visible; nothing here
 filters by permission. Policies are restricted to the version in force on `as_of`; case documents (call notes,
-fraud files) are not dated that way and are always eligible. Vector search is an exact scan for now: with an
-HNSW index, RLS filters after the index walk and can return fewer than k rows.
+fraud files) are not dated that way and are always eligible. Vector search is exact by default. A configuration
+with `index="hnsw"` walks the HNSW index instead; RLS filters rows after the index produces them, so it uses
+pgvector's iterative scan, which keeps walking until the query has its k readable rows.
 """
 
 from __future__ import annotations
@@ -11,8 +12,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import date
+from typing import Literal
 
 import psycopg
 from psycopg.rows import DictRow
@@ -49,12 +53,18 @@ class RetrievalConfig:
     rerank: str | None = None  # a key of rerank.MODELS, or "stub"; None: no second stage
     rerank_top: int = 40  # first-stage candidates the reranker re-scores
     rewrite: str | None = None  # a key of rewrite.REWRITERS; None: the question is the only query
+    index: Literal["exact", "hnsw"] = "exact"  # how vector search finds its neighbours
+    ef_search: int = 40  # hnsw only: the candidate list size of the index walk
+    iterative_scan: Literal["strict_order", "off"] = "strict_order"  # hnsw only; "off" is the unsafe control
 
     @property
     def sha256(self) -> str:
         fields = asdict(self)
         if fields["rewrite"] is None:  # left out when unset, so a config without a rewriter hashes as before it existed
             del fields["rewrite"]
+        if self.index == "exact":  # likewise for the index settings, which exact search does not use
+            for key in ("index", "ef_search", "iterative_scan"):
+                del fields[key]
         if self.rewrite in rewriting.PROMPT_SHA256:
             fields["rewrite_prompt"] = rewriting.PROMPT_SHA256[self.rewrite]
         return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
@@ -72,6 +82,7 @@ RETRIEVAL_CONFIGS = {
         VECTOR_ONLY,
         RetrievalConfig("vector_only+bge-reranker-v2-m3", fulltext_weight=0.0, rerank="bge-reranker-v2-m3"),
         RetrievalConfig("vector_only+split-v1", fulltext_weight=0.0, rewrite="split-v1"),
+        RetrievalConfig("vector_only+hnsw", fulltext_weight=0.0, index="hnsw"),
         RetrievalConfig(
             "vector_only+bge-reranker-v2-m3+split-v1",
             fulltext_weight=0.0,
@@ -127,13 +138,52 @@ def vector_ids(
     limit: int,
     case_id: str | None = None,
     kinds: list[str] | None = None,
+    config: RetrievalConfig | None = None,
 ) -> list[str]:
-    rows = conn.execute(
-        f"""SELECT c.id FROM app.chunks c JOIN app.documents d ON d.id = c.document_id
-            WHERE {IN_FORCE} ORDER BY c.embedding <=> %(q)s::vector, c.id LIMIT %(limit)s""",  # noqa: S608 - constant
-        {"as_of": as_of, "q": to_pgvector(embedder.query(query)), "limit": limit, "case_id": case_id, "kinds": kinds},
-    ).fetchall()
+    params = {
+        "as_of": as_of,
+        "q": to_pgvector(embedder.query(query)),
+        "limit": limit,
+        "case_id": case_id,
+        "kinds": kinds,
+    }
+    if config is None or config.index == "exact":
+        rows = conn.execute(vector_sql("exact"), params).fetchall()
+    else:
+        with _index_scan(conn, config):
+            rows = conn.execute(vector_sql("hnsw"), params).fetchall()
     return [str(r["id"]) for r in rows]
+
+
+def vector_sql(index: Literal["exact", "hnsw"]) -> str:
+    """Exact search breaks ties by id, so it always returns the same order. The index walk orders by distance
+    alone: a second sort key would stop Postgres from using the index for the order."""
+    tiebreak = ", c.id" if index == "exact" else ""
+    return f"""SELECT c.id FROM app.chunks c JOIN app.documents d ON d.id = c.document_id
+               WHERE {IN_FORCE} ORDER BY c.embedding <=> %(q)s::vector{tiebreak} LIMIT %(limit)s"""  # noqa: S608
+
+
+@contextmanager
+def _index_scan(conn: psycopg.Connection[DictRow], config: RetrievalConfig) -> Iterator[None]:
+    """For one query: walk the HNSW index with the config's settings. They are set inside a savepoint that is then
+    rolled back, which restores the transaction's own settings and undoes nothing else (the query only reads).
+    Sequential scans and sorts are turned off so the HNSW index is what produces the order, and its recall is what
+    gets measured. Left to itself, the planner turns the RLS predicate into a lookup of the readable documents'
+    chunks and sorts them by distance: an exact search over what the user may read, the better plan for a user
+    who may read little."""
+    conn.execute("SAVEPOINT cw_index_scan")
+    try:
+        for name, value in (
+            ("hnsw.ef_search", str(config.ef_search)),
+            ("hnsw.iterative_scan", config.iterative_scan),
+            ("enable_seqscan", "off"),
+            ("enable_sort", "off"),
+        ):
+            conn.execute("SELECT set_config(%s, %s, true)", (name, value))
+        yield
+    finally:
+        conn.execute("ROLLBACK TO SAVEPOINT cw_index_scan")
+        conn.execute("RELEASE SAVEPOINT cw_index_scan")
 
 
 def fulltext_ids(
@@ -287,7 +337,7 @@ def fused_ids(
     """The first stage: up to `fanout` ids from each search, fused by (weighted) RRF, before truncation to the
     context."""
     c = config or default_config(embedder)
-    vector = vector_ids(conn, embedder, query, as_of, c.fanout, case_id, kinds)
+    vector = vector_ids(conn, embedder, query, as_of, c.fanout, case_id, kinds, c)
     if c.fulltext_weight == 0:
         return vector
     return rrf(
