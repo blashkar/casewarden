@@ -13,7 +13,8 @@ export default defineConfig({
   failOnFlakyTests: true,
   reporter: ci ? [["list"], ["html", { open: "never" }]] : [["list"]],
   snapshotPathTemplate: "{testDir}/__screenshots__/{testFilePath}/{arg}{ext}",
-  expect: { toHaveScreenshot: { animations: "disabled", caret: "hide" } },
+  // Steps run in the background and the run page polls for the result, so a status can take a few polls to show.
+  expect: { timeout: 10_000, toHaveScreenshot: { animations: "disabled", caret: "hide" } },
   use: {
     baseURL: process.env.CW_WEB_URL ?? "http://127.0.0.1:3000",
     trace: "retain-on-failure",

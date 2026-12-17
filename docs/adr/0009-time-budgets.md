@@ -20,7 +20,7 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
 - **A full pool writes nothing.** A worker is reserved before any write; when none is free the action answers `503`
   with `Retry-After` and a `Problem` (`at_capacity`), and the same request can be sent again.
 - **The run page follows the run.** `GET /runs/{id}` reports `in_progress` (read from `pg_locks`, without taking
-  the lock). While it is true, the page re-renders from the server after 1, 2 and 4 seconds, then every 8, and
+  the lock). While it is true, the page re-renders from the server after 1, 1, 2, 2 and 4 seconds, then every 8, and
   its status line, a polite live region, announces where the run stopped. Retry is offered only when no step is
   under way.
 - **A restart loses no action.** A process that dies mid-step takes its lock with it: the run stays `running`, not
