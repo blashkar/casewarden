@@ -34,6 +34,7 @@ import json
 import random
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -589,7 +590,10 @@ def _join(q1: str, q2: str) -> str:
     return f"{q1.rstrip('?')}, and {q2[0].lower()}{q2[1:]}"
 
 
-def extend(world: dict, seed: int) -> dict:
+def extend(world: dict, seed: int, on_version: Callable[[Version], None] | None = None) -> dict:
+    """Add the families, cases and development questions to the core world. `on_version`, if given, is called
+    with every policy version and its values (the held-out generator draws its questions from them); it does not
+    change the world."""
     rng = random.Random(seed * 1_000_003 + 17)  # noqa: S311 - synthetic data, not security
     reserved = {q["answer"] for q in world["questions"]}
     reserved |= {a for q in world["multi_questions"] for a in q["answers"]}
@@ -638,6 +642,8 @@ def extend(world: dict, seed: int) -> dict:
                 )
                 if not fam.held_out:
                     _questions(world, rng, fam, product, pkey, doc_id, start, end, values, i)
+                if on_version:
+                    on_version(Version(fam, product, pkey, doc_id, start, end, dict(values), i))
                 previous = values
 
     _cases(world, rng, pool, used_markers)
@@ -647,6 +653,20 @@ def extend(world: dict, seed: int) -> dict:
     world.pop("sha256", None)
     world["sha256"] = hashlib.sha256(json.dumps(world, sort_keys=True).encode()).hexdigest()
     return world
+
+
+@dataclass(frozen=True)
+class Version:
+    """One dated version of one product's policy, with the values it states."""
+
+    family: Family
+    product: str
+    policy_key: str
+    document_id: str
+    start: date
+    end: date | None
+    values: dict[str, str]
+    index: int
 
 
 def _questions(world, rng, fam, product, pkey, doc_id, start, end, values, i) -> None:  # noqa: ANN001
@@ -813,8 +833,9 @@ def _cases(world: dict, rng: random.Random, pool: Values, used_markers: set[str]
 # ---- checks ---------------------------------------------------------------------------------------------------
 
 
-def _check(world: dict) -> None:
-    """Fail loudly if the truth file could mislead the grader."""
+def _check(world: dict, development: bool = True) -> None:
+    """Fail loudly if the truth file could mislead the grader. Development questions may not touch a held-out
+    area; the held-out set may."""
     docs = {d["id"]: d for d in world["documents"]}
     core_ids = {d["id"] for d in core.build(world["seed"])["documents"]}
     ids = [q["id"] for q in world["questions"] + world["multi_questions"]]
@@ -823,7 +844,7 @@ def _check(world: dict) -> None:
     held_out = set(world["held_out_areas"])
     for q in world["questions"] + world["multi_questions"]:
         src = docs[q["source_document_id"]]
-        if q["area"] in held_out:
+        if development and q["area"] in held_out:
             raise AssertionError(f"{q['id']}: a development question on a held-out area")
         as_of = q["as_of"]
         if not (src["valid_from"] <= as_of and (src["valid_to"] is None or as_of < src["valid_to"])):
