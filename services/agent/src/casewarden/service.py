@@ -348,6 +348,10 @@ class Service:
         with self._one_segment(run_id):
             return self._invoke(user_id, run, {"run_id": run_id, "case_id": str(case_id), "attempt": 0})
 
+    def context_chunk_ids(self, user_id: str, run_id: str) -> list[str]:
+        """The ids of the chunks the run's last retrieval found (ids only, never text)."""
+        return list(self._snapshot(self._run(user_id, run_id)).values.get("chunk_ids", []))
+
     def proposed_facts(self, user_id: str, run_id: str) -> dict[str, Any]:
         run = self._run(user_id, run_id)
         values = self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}}).values

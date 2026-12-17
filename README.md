@@ -240,7 +240,9 @@ bge-reranker-v2-m3` to `casewarden-eval retrieval`; it loads the pinned model fr
 never downloads it. To measure query rewriting, add `--rewrite split-v1` (rules) and `--rewrite model-v1` (the model set
 by `CW_MODEL` and `CW_OLLAMA_MODEL`, one call per question). `casewarden-eval stages`, with the same options and
 `--model`, runs every stage end to end with the answering model. `casewarden-eval index --embedder ...` compares the HNSW index
-with exact search under RLS.
+with exact search under RLS. `make injection` runs the injected-letter study on its own copy of the evaluation world
+with the fake model, and `make injection INJECTION_MODEL=ollama` with the local one; results are in the
+[threat model](docs/threat-model.md#injected-instructions-measured).
 
 The stored vectors record the embedding model that made them, and the API, the MCP server and evaluation runs
 refuse to start if it differs from `CW_EMBEDDER`; after changing the embedder, re-seed with `make reset` (or
@@ -299,8 +301,8 @@ Built (v0.2.0; see the [changelog](CHANGELOG.md)):
 - the HTTP API, the MCP server and the dispatcher;
 - the TypeScript web front end, with browser tests;
 - a one-command local stack, OpenTelemetry tracing with content off;
-- the evaluation world, the retrieval and stage ablations, the vector-index study under RLS, and the development
-  evaluation.
+- the evaluation world, the retrieval and stage ablations, the vector-index study under RLS, the injected-letter
+  study, and the development evaluation.
 
 CI runs lint, types, the Python and TypeScript tests, the browser tests against the built stack, a secret scan of
 the whole history, and the private-data, review-id and container-secret checks. CodeQL scans the Python and
@@ -309,7 +311,6 @@ report a vulnerability.
 
 Not built yet:
 - the pre-registered held-out evaluation, with its blind hand audit;
-- the injected-letter study;
 - generated TypeScript types from the API's OpenAPI schema (they are hand-written).
 
 ## Licence
