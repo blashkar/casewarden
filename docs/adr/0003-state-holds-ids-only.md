@@ -29,7 +29,8 @@ not remove text already saved, and the checkpointer's tables would need the same
 - A user who may see an open run can hand it to a person (`POST /runs/{id}/handoff`): it becomes `needs_human`, a
   closed status nothing moves again, and the case can start a new run. This is allowed between pauses (a run whose
   step keeps failing) and at a pause (an officer abandons a draft before or after the facts). The move and its audit
-  row, with the session's user as actor, are one definer function (`app.hand_run_to_person`).
+  row, with the session's user as actor, are one definer function (`app.hand_run_to_person`). The web run page
+  offers it in both cases. The database also refuses an approval or a queued letter on a closed run.
 - One request moves a run at a time, from its checks through its writes to the end of the segment, under a
   Postgres session lock on the run; another request meanwhile gets `409 run_busy`. A process that dies releases
   the lock with its connection, so a retry of a run left `running` finds it free.
