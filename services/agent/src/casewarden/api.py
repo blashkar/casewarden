@@ -9,9 +9,11 @@ carry codes, never document text.
 from __future__ import annotations
 
 import argparse
+import json
 import time
 from datetime import date, timedelta
-from typing import Annotated, Any, Literal
+from pathlib import Path
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 import jwt
@@ -21,7 +23,8 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
-from . import retrieval, telemetry
+from . import api_models as out
+from . import openapi_ts, retrieval, telemetry
 from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
 from .db import Database
@@ -109,15 +112,15 @@ class Decision(BaseModel):
     decision: Literal["approve", "reject"]
 
 
-def view(v: RunView) -> dict[str, Any]:
-    return {
-        "run_id": v.run_id,
-        "status": v.status,
-        "outcome": v.outcome,
-        "waiting_for": v.waiting_for,
-        "verify_result": v.verify_result,
-        "stop_code": v.stop_code,
-    }
+def view(v: RunView) -> out.RunView:
+    return out.RunView(
+        run_id=v.run_id,
+        status=v.status,
+        outcome=v.outcome,
+        waiting_for=v.waiting_for,
+        verify_result=v.verify_result,
+        stop_code=v.stop_code,
+    )
 
 
 # ---- app ----------------------------------------------------------------------------------------------------------
@@ -136,7 +139,8 @@ User = Annotated[str, Depends(current_user)]
 
 
 def create_app(service: Service, secret: str) -> FastAPI:
-    app = FastAPI(title="casewarden agent service", version="0.2.0")
+    errors: dict[int | str, dict[str, Any]] = {code: {"model": out.Problem} for code in (401, 403, 404, 409)}
+    app = FastAPI(title="casewarden agent service", version="0.2.0", responses=errors)
     app.state.token_secret = secret
     app.middleware("http")(telemetry.http_middleware())
 
@@ -171,19 +175,19 @@ def create_app(service: Service, secret: str) -> FastAPI:
         return JSONResponse({"detail": "refused", "rule": str(e.diag.message_primary or "")}, 409)
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "model": service.model.name}
+    def health() -> out.Health:
+        return out.Health(status="ok", model=service.model.name)
 
     @app.get("/me")
-    def me(uid: User) -> dict[str, Any]:
+    def me(uid: User) -> out.Me:
         with service.db.as_user(uid) as conn:
             row = conn.execute("SELECT id, handle, display_name, groups FROM app.whoami()").fetchone()
         if row is None:
             raise HTTPException(401, "unknown_user")
-        return {"id": str(row["id"]), "handle": row["handle"], "name": row["display_name"], "groups": row["groups"]}
+        return out.Me(id=str(row["id"]), handle=row["handle"], name=row["display_name"], groups=row["groups"])
 
     @app.get("/cases")
-    def cases(uid: User) -> list[dict[str, Any]]:
+    def cases(uid: User) -> list[out.CaseRow]:
         with service.db.as_user(uid) as conn:
             rows = conn.execute(
                 """SELECT c.id, c.opened_on,
@@ -192,12 +196,12 @@ def create_app(service: Service, secret: str) -> FastAPI:
                    FROM app.cases c ORDER BY c.opened_on DESC"""
             ).fetchall()
         return [
-            {"id": str(r["id"]), "opened_on": r["opened_on"].isoformat(), "run_id": r["run_id"] and str(r["run_id"])}
+            out.CaseRow(id=str(r["id"]), opened_on=r["opened_on"], run_id=r["run_id"] and str(r["run_id"]))
             for r in rows
         ]
 
     @app.post("/questions")
-    def ask(body: Question, uid: User) -> dict[str, Any]:
+    def ask(body: Question, uid: User) -> out.QuestionView:
         wf: Literal["policy_qa", "policy_qa_agent"] = "policy_qa_agent" if body.mode == "agent" else "policy_qa"
         v = service.ask(uid, body.question, body.as_of, wf)
         # An answer whose citations did not verify is not shown; the run is handed to a person.
@@ -205,14 +209,14 @@ def create_app(service: Service, secret: str) -> FastAPI:
         if answer is not None:
             with service.db.as_user(uid) as conn:
                 retrieval.record_reads(conn, uid, "api", {str(d) for d in answer["source_document_ids"]})
-        return view(v) | {"answer": _answer(service, uid, answer)}
+        return out.QuestionView(**view(v).model_dump(), answer=_answer(service, uid, answer))
 
     @app.post("/complaints")
-    def start(body: StartComplaint, uid: User) -> dict[str, Any]:
+    def start(body: StartComplaint, uid: User) -> out.RunView:
         return view(service.start_complaint(uid, str(body.case_id)))
 
     @app.get("/cases/{case_id}")
-    def case_detail(case_id: UUID, uid: User) -> dict[str, Any]:
+    def case_detail(case_id: UUID, uid: User) -> out.CaseDetail:
         detail = service.case_detail(uid, str(case_id))
         with service.db.as_user(uid) as conn:
             retrieval.record_reads(
@@ -222,49 +226,49 @@ def create_app(service: Service, secret: str) -> FastAPI:
                 {d["id"] for d in detail["documents"] if d["text"] is not None},
                 complaint_of_case=detail["id"] if detail["complaint"] else None,
             )
-        return detail
+        return out.CaseDetail.model_validate(detail)
 
     @app.get("/runs/{run_id}")
-    def run_status(run_id: UUID, uid: User) -> dict[str, Any]:
+    def run_status(run_id: UUID, uid: User) -> out.RunStatusView:
         v = service.status(uid, str(run_id))
-        return view(v) | {"case_id": v.case_id}
+        return out.RunStatusView(**view(v).model_dump(), case_id=v.case_id)
 
     @app.get("/runs/{run_id}/facts")
-    def proposed(run_id: UUID, uid: User) -> dict[str, Any]:
-        return service.proposed_facts(uid, str(run_id))
+    def proposed(run_id: UUID, uid: User) -> out.ProposedFacts:
+        return out.ProposedFacts.model_validate(service.proposed_facts(uid, str(run_id)))
 
     @app.post("/runs/{run_id}/facts")
-    def confirm(run_id: UUID, body: Facts, uid: User) -> dict[str, Any]:
+    def confirm(run_id: UUID, body: Facts, uid: User) -> out.RunView:
         return view(service.confirm_facts(uid, str(run_id), body.complaint_type, body.event_date))
 
     @app.get("/runs/{run_id}/draft")
-    def draft(run_id: UUID, uid: User) -> dict[str, Any]:
+    def draft(run_id: UUID, uid: User) -> out.Draft:
         d = service.draft_text(uid, str(run_id))
         if d is None:
             raise NotFound(str(run_id))
         with service.db.as_user(uid) as conn:
             retrieval.record_reads(conn, uid, "api", {str(x) for x in d["source_document_ids"]})
-        return {"draft_id": str(d["id"]), "version": d["version"], "body": d["body"], "sha256": d["sha256"]}
+        return out.Draft(draft_id=str(d["id"]), version=d["version"], body=d["body"], sha256=d["sha256"])
 
     @app.post("/runs/{run_id}/decision")
-    def decide(run_id: UUID, body: Decision, uid: User) -> dict[str, Any]:
+    def decide(run_id: UUID, body: Decision, uid: User) -> out.RunView:
         return view(service.decide(uid, str(run_id), body.decision))
 
     @app.post("/runs/{run_id}/retry")
-    def retry(run_id: UUID, uid: User) -> dict[str, Any]:
+    def retry(run_id: UUID, uid: User) -> out.RunView:
         return view(service.recover(uid, str(run_id)))
 
     @app.post("/runs/{run_id}/handoff")
-    def handoff(run_id: UUID, uid: User) -> dict[str, Any]:
+    def handoff(run_id: UUID, uid: User) -> out.RunView:
         return view(service.hand_to_person(uid, str(run_id)))
 
     return app
 
 
-def _answer(service: Service, uid: str, row: dict[str, Any] | None) -> dict[str, Any] | None:
+def _answer(service: Service, uid: str, row: dict[str, Any] | None) -> out.Answer | None:
     if row is None:
         return None
-    sources = []
+    sources: list[out.Source] = []
     if row["claims"]:
         with service.db.as_user(uid) as conn:
             titles = {
@@ -273,16 +277,35 @@ def _answer(service: Service, uid: str, row: dict[str, Any] | None) -> dict[str,
                     "SELECT id, title FROM app.documents WHERE id = ANY(%s::uuid[])", (row["source_document_ids"],)
                 )
             }
-        sources = [{"document_id": k, "title": v} for k, v in titles.items()]
-    # The verified quotes are the answer. The model's own wording is returned as a summary and labelled
-    # unverified: quote checks prove the words exist in the source, not that the summary follows from them.
+        sources = [out.Source(document_id=k, title=v) for k, v in titles.items()]
+    return out.Answer(
+        abstained=row["abstained"],
+        quotes=[c["quote"] for c in row["claims"]],
+        sources=sources,
+        summary=row["body"],
+        summary_verified=False,
+    )
+
+
+API_TYPES = REPO / "apps" / "web" / "lib" / "api"
+
+
+def generated_api_files() -> dict[Path, str]:
+    """The API's OpenAPI schema and the web app's TypeScript types generated from it, as committed. Built in-process
+    from the routes and their models, with no service, database or server behind them."""
+    schema = create_app(cast(Service, None), "schema-only").openapi()
     return {
-        "abstained": row["abstained"],
-        "quotes": [c["quote"] for c in row["claims"]],
-        "sources": sources,
-        "summary": row["body"],
-        "summary_verified": False,
+        API_TYPES / "openapi.json": json.dumps(schema, indent=2, sort_keys=True) + "\n",
+        API_TYPES / "schema.ts": openapi_ts.typescript(schema),
     }
+
+
+def write_api_files(argv: list[str] | None = None) -> None:
+    argparse.ArgumentParser(description="Write the API's OpenAPI schema and the web app's types").parse_args(argv)
+    for path, text in generated_api_files().items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        print(path.relative_to(REPO))
 
 
 def build_service() -> Service:

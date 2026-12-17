@@ -27,6 +27,7 @@ dependencies = [
 casewarden-migrate = "casewarden.migrate:main"
 casewarden-seed = "casewarden.seed:main"
 casewarden-api = "casewarden.api:main"
+casewarden-openapi = "casewarden.api:write_api_files"
 casewarden-mcp = "casewarden.mcp_server:main"
 casewarden-eval = "casewarden.evals:main"
 casewarden-injection = "casewarden.injection:main"

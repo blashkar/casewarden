@@ -1,6 +1,7 @@
 import "server-only";
 import { mintAgentToken } from "./tokens";
 import { setting } from "./env";
+import type { Problem } from "./types";
 
 export class AgentError extends Error {
   constructor(
@@ -27,7 +28,8 @@ export async function agent<T>(userId: string, path: string, init?: { method?: s
     throw new AgentError(503, "unavailable");
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { detail?: unknown; rule?: string };
+    // Problem is every error body the service declares; a request validation error has a list in `detail`.
+    const body = (await res.json().catch(() => ({}))) as Partial<Problem> | { detail?: unknown; rule?: undefined };
     throw new AgentError(res.status, body.rule ?? (typeof body.detail === "string" ? body.detail : "error"));
   }
   return (await res.json()) as T;

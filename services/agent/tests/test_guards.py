@@ -54,3 +54,12 @@ def test_the_release_version_is_the_same_everywhere():
     released = re.search(r"^## \[(\d+\.\d+\.\d+)\]", (REPO / "CHANGELOG.md").read_text(), re.M)
     assert api and released
     assert agent == web == api.group(1) == released.group(1)
+
+
+def test_the_committed_api_schema_and_web_types_are_current():
+    """apps/web/lib/api holds the API's OpenAPI schema and the web app's types generated from it. A route or response
+    model change must regenerate both, with `casewarden-openapi`."""
+    from casewarden.api import generated_api_files
+
+    for path, text in generated_api_files().items():
+        assert path.read_text() == text, f"{path.name} is out of date: run casewarden-openapi"
