@@ -274,3 +274,38 @@ def test_the_late_send_record_applies_only_to_a_held_letter(queued, admin):
         assert d.execute("SELECT app.record_sent_after_hold(%s) AS r", (letter,)).fetchone()["r"] is None
     with psycopg.connect(DSN("cw_app")) as app, pytest.raises(psycopg.errors.InsufficientPrivilege):
         app.execute("SELECT app.record_sent_after_hold(%s)", (letter,))
+
+
+def test_a_letter_failed_by_another_dispatcher_after_a_takeover_is_recorded_as_sent(queued, admin, no_lease):
+    """A's claim expires during a slow send; B takes it over and gives up on its own failing sender. A's send was
+    accepted, so A records the letter as sent after it was marked failed."""
+
+    class Down(dispatch.FakeSender):
+        def send(self, idempotency_key, case_id, body):
+            raise ConnectionError("provider down")
+
+    other = []
+
+    def dispatch_meanwhile():
+        other.append(dispatch.dispatch(DSN("cw_dispatch"), Down(), max_attempts=2))
+
+    a = dispatch.dispatch(DSN("cw_dispatch"), SlowSender(dispatch_meanwhile))
+    assert other[0].failed == 1 and (a.sent, a.sent_after_hold) == (1, 1)
+    assert status(admin, queued["draft"]) == "failed"
+    rows = admin.execute("SELECT action, decision FROM app.audit WHERE run_id = %s", (queued["run"],)).fetchall()
+    assert {"action": "sent_after_revocation", "decision": "sent_after_failure"} in rows
+
+
+def test_a_late_send_is_recorded_once(queued, admin, no_lease):
+    def revoke_then_dispatch():
+        uncleared(admin, queued["notes"])
+        dispatch.dispatch(DSN("cw_dispatch"), dispatch.FakeSender())
+
+    dispatch.dispatch(DSN("cw_dispatch"), SlowSender(revoke_then_dispatch))
+    with psycopg.connect(DSN("cw_dispatch"), row_factory=dict_row, autocommit=True) as d:
+        letter = d.execute("SELECT id FROM app.outbox WHERE draft_id = %s", (queued["draft"],)).fetchone()["id"]
+        assert d.execute("SELECT app.record_sent_after_hold(%s) AS r", (letter,)).fetchone()["r"] is None
+    n = admin.execute(
+        "SELECT count(*) FROM app.audit WHERE run_id = %s AND action = 'sent_after_revocation'", (queued["run"],)
+    ).fetchone()["count"]
+    assert n == 1
