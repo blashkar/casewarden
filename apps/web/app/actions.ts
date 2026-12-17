@@ -67,7 +67,14 @@ export async function ask(_: AskState, form: FormData): Promise<AskState> {
 export async function startComplaint(form: FormData): Promise<void> {
   const user = await requireUser();
   const caseId = uuidOrThrow(form.get("case_id"));
-  const run = await agent<RunView>(user, "/complaints", { method: "POST", body: { case_id: caseId } });
+  let run: RunView;
+  try {
+    run = await agent<RunView>(user, "/complaints", { method: "POST", body: { case_id: caseId } });
+  } catch (e) {
+    // Another reply was started meanwhile: the case page links to it.
+    if (e instanceof AgentError && e.detail === "run_open") redirect(`/cases/${caseId}`);
+    throw e;
+  }
   redirect(`/runs/${uuidOrThrow(run.run_id)}`);
 }
 

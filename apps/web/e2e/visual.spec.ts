@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { ask, CASES, openCase, signIn } from "./helpers";
+import { ask, CASES, closeOpenRuns, openCase, signIn } from "./helpers";
 
 /** Screenshots compared with committed baselines, rendered in the pinned Playwright image (make e2e-update to
  * accept a deliberate change). Text that changes from run to run is masked. Fonts are fixed by the image, so the
@@ -35,6 +35,7 @@ test("home and an answer", async ({ page }) => {
 
 test("case page, and a run waiting for facts and for approval", async ({ page }) => {
   await signIn(page, "Vic Moreau");
+  await closeOpenRuns(CASES.jon);
   await openCase(page, CASES.jon);
   await shot(page, "case");
   await page.getByRole("button", { name: "Draft a reply" }).click();

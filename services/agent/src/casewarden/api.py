@@ -27,7 +27,7 @@ from .config import REPO, settings
 from .db import Database
 from .embed import check_embedder, make_embedder
 from .models import make_model
-from .service import NotFound, RunBusy, RunStopped, RunView, Service, WrongState
+from .service import NotFound, RunBusy, RunOpen, RunStopped, RunView, Service, WrongState
 
 AUDIENCE = "agent"
 # Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
@@ -147,6 +147,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     def wrong_state(_: Request, __: WrongState) -> JSONResponse:
         return JSONResponse({"detail": "wrong_state"}, 409)
 
+    @app.exception_handler(RunOpen)
+    def open_run(_: Request, e: RunOpen) -> JSONResponse:
+        return JSONResponse({"detail": "run_open", "run_id": e.run_id}, 409)
+
     @app.exception_handler(RunBusy)
     def busy(_: Request, __: RunBusy) -> JSONResponse:
         return JSONResponse({"detail": "run_busy"}, 409)
@@ -181,10 +185,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     def cases(uid: User) -> list[dict[str, Any]]:
         with service.db.as_user(uid) as conn:
             rows = conn.execute(
-                """SELECT c.id, c.opened_on, k.confirmed_type,
+                """SELECT c.id, c.opened_on,
                           (SELECT r.id FROM app.runs r WHERE r.case_id = c.id
                            ORDER BY r.created_at DESC LIMIT 1) AS run_id
-                   FROM app.cases c LEFT JOIN app.complaints k ON k.case_id = c.id ORDER BY c.opened_on DESC"""
+                   FROM app.cases c ORDER BY c.opened_on DESC"""
             ).fetchall()
         return [
             {"id": str(r["id"]), "opened_on": r["opened_on"].isoformat(), "run_id": r["run_id"] and str(r["run_id"])}

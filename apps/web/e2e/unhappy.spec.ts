@@ -1,5 +1,15 @@
 import { expect, test } from "@playwright/test";
-import { ask, CASES, draftReply, expiredSession, openCase, signIn, sql, watchConsole } from "./helpers";
+import {
+  ask,
+  CASES,
+  closeOpenRuns,
+  draftReply,
+  expiredSession,
+  openCase,
+  signIn,
+  sql,
+  watchConsole,
+} from "./helpers";
 
 test("a question nothing answers says so, instead of an empty box", async ({ page }) => {
   await signIn(page, "Sam Okafor");
@@ -60,6 +70,7 @@ test("facts corrected after drafting stop the letter; a person takes over", asyn
 
 test("a step that fails stops the run, which can be retried from where it stopped", async ({ page }) => {
   await signIn(page, "Sam Okafor");
+  await closeOpenRuns(CASES.maria);
   await openCase(page, CASES.maria);
   await page.getByRole("button", { name: "Draft a reply" }).click();
   await expect(page.getByTestId("run-status")).toHaveText("Waiting for the officer to confirm the facts");

@@ -7,6 +7,7 @@ import time
 from datetime import date
 
 import jwt
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -411,3 +412,50 @@ def test_the_checkpoint_says_where_a_run_is_paused(client, fresh, users, admin):
     assert (status["status"], status["waiting_for"], status["stop_code"]) == ("waiting", "approve", None)
     done = client.post(f"/runs/{run_id}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
     assert done.json()["outcome"] == "queued"
+
+
+def test_a_case_has_one_open_complaint_run(client, fresh, users):
+    """A second start while a run is open names the open run; once it is finished or handed to a person, a new
+    run may start."""
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    first = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    again = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["dana"]))
+    assert again.status_code == 409 and again.json() == {"detail": "run_open", "run_id": first}
+
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    client.post(f"/runs/{first}/facts", json=facts, headers=auth(users["sam"]))
+    rejected = client.post(f"/runs/{first}/decision", json={"decision": "reject"}, headers=auth(users["priya"]))
+    assert rejected.json()["status"] == "needs_human"
+    second = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"]))
+    assert second.status_code == 200 and second.json()["run_id"] != first
+
+
+def test_one_open_run_is_enforced_by_the_database(fresh, db, users):
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    insert = """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
+                VALUES (gen_random_uuid(), %s, %s, gen_random_uuid()::text, 'complaint', 'waiting', %s)"""
+    with db.as_user(users["sam"]) as conn:
+        conn.execute(insert, (maria["id"], users["sam"], users["sam"]))
+    with pytest.raises(psycopg.errors.UniqueViolation), db.as_user(users["sam"]) as conn:
+        conn.execute(insert, (maria["id"], users["sam"], users["sam"]))
+
+
+def test_a_step_error_at_a_pause_is_traced_by_its_code(spans, db, fresh, users, monkeypatch):
+    """A resume that raises while the run is still paused leaves it waiting, and the error is traced by its code
+    only."""
+    service = service_with(db, None)
+    client = TestClient(create_app(service, SECRET))
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    graph = service.graphs["complaint"]
+
+    def boom(*_: object, **__: object) -> None:
+        raise RuntimeError("customer text that must never be traced")
+
+    monkeypatch.setattr(graph, "invoke", boom)
+    spans.clear()
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    r = client.post(f"/runs/{run_id}/facts", json=facts, headers=auth(users["sam"])).json()
+    assert (r["status"], r["waiting_for"]) == ("waiting", "confirm_facts")
+    events = [e for s in spans.get_finished_spans() for e in s.events if e.name == "casewarden.segment_error"]
+    assert [dict(e.attributes) for e in events] == [{"casewarden.stop_code": "step_failed"}]

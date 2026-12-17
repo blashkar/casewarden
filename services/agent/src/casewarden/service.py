@@ -18,6 +18,7 @@ import psycopg
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
+from opentelemetry import trace
 
 from .db import Database
 from .embed import Embedder
@@ -47,6 +48,14 @@ class NotFound(Exception):
 
 class WrongState(Exception):
     pass
+
+
+class RunOpen(Exception):
+    """The case already has an open complaint run; it is continued, not started again."""
+
+    def __init__(self, run_id: str):
+        super().__init__(f"open run {run_id}")
+        self.run_id = run_id
 
 
 class RunBusy(Exception):
@@ -147,11 +156,13 @@ class Service:
         try:
             graph.invoke(payload, config, context=self._ctx(user_id), durability="sync")
         except Exception as e:
-            # A run paused for a person is waiting, whatever happened in the segment: never record it stopped.
+            # A run paused for a person is waiting, whatever happened in the segment: never record it stopped. The
+            # error is still traced, by its code only, so a resume that did not advance is visible.
+            code = _stop_code(e)
             if _waiting_for(graph.get_state(config)) is None:
-                code = _stop_code(e)
                 self._set_status(user_id, run["id"], "stopped", code)
                 raise RunStopped(str(run["id"]), code) from e
+            trace.get_current_span().add_event("casewarden.segment_error", {"casewarden.stop_code": code})
         snapshot = graph.get_state(config)
         values = snapshot.values
         waiting = None
@@ -298,13 +309,26 @@ class Service:
     # ---- complaints -----------------------------------------------------------------------------------------
 
     def start_complaint(self, user_id: str, case_id: str) -> RunView:
+        """Start the case's complaint run. A case has one open run at a time; while it has one, this raises
+        RunOpen with that run's id."""
         run_id = str(uuid4())
-        with self.db.as_user(user_id) as conn:
-            conn.execute(
-                """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
-                   VALUES (%s, %s, %s, %s, 'complaint', 'running', %s)""",
-                (run_id, case_id, user_id, str(uuid4()), user_id),
-            )
+        try:
+            with self.db.as_user(user_id) as conn:
+                conn.execute(
+                    """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
+                       VALUES (%s, %s, %s, %s, 'complaint', 'running', %s)""",
+                    (run_id, case_id, user_id, str(uuid4()), user_id),
+                )
+        except psycopg.errors.UniqueViolation:
+            with self.db.as_user(user_id) as conn:
+                open_run = conn.execute(
+                    """SELECT id FROM app.runs WHERE case_id = %s AND workflow = 'complaint'
+                       AND status IN ('running', 'waiting', 'stopped')""",
+                    (case_id,),
+                ).fetchone()
+            if open_run is None:  # finished in the meantime: the caller may start again
+                raise WrongState(str(case_id)) from None
+            raise RunOpen(str(open_run["id"])) from None
         run = self._run(user_id, run_id)
         with self._one_segment(run_id):
             return self._invoke(user_id, run, {"run_id": run_id, "case_id": str(case_id), "attempt": 0})
@@ -315,6 +339,9 @@ class Service:
         return {"complaint_type": values.get("complaint_type"), "event_date": values.get("proposed_event_date")}
 
     def confirm_facts(self, user_id: str, run_id: str, complaint_type: str, event_date: date) -> RunView:
+        """Write the confirmed facts as the officer, then resume the run. The facts are committed before the run
+        resumes: if a later step fails, the run is stopped there with the facts confirmed, and a retry continues
+        from that step."""
         run = self._run(user_id, run_id)
         with self._one_segment(run_id):
             self._expect_pause(run, "confirm_facts")

@@ -10,6 +10,9 @@ import { Complaint } from "../../complaint";
 
 export const dynamic = "force-dynamic";
 
+/** Statuses of a complaint run that is still open: the case can have only one. */
+const OPEN_RUN = new Set(["running", "waiting", "stopped"]);
+
 
 export default async function Case({ params }: { params: Promise<{ caseId: string }> }) {
   const user = await currentUser();
@@ -28,16 +31,24 @@ export default async function Case({ params }: { params: Promise<{ caseId: strin
     }
     throw e;
   }
+  const openRun = detail.runs.find((r) => OPEN_RUN.has(r.status));
   return (
     <>
       <section>
         <h1>Complaint from {detail.customer ?? "a customer"}</h1>
         <p className="muted">Case opened {formatDate(detail.opened_on)}</p>
         <Complaint detail={detail} />
-        <form action={startComplaint}>
-          <input type="hidden" name="case_id" value={detail.id} />
-          <button>Draft a reply</button>
-        </form>
+        {openRun ? (
+          <p>
+            <a href={`/runs/${openRun.id}`}>Continue the open run</a>
+            <span className="muted"> A case has one reply in progress at a time.</span>
+          </p>
+        ) : (
+          <form action={startComplaint}>
+            <input type="hidden" name="case_id" value={detail.id} />
+            <button>Draft a reply</button>
+          </form>
+        )}
       </section>
       <section>
         <h2>Case documents you may read</h2>

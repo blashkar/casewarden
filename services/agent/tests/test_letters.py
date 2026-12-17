@@ -33,9 +33,8 @@ def maria(fresh, db, users):
 @pytest.mark.parametrize("purpose", ["customer_letter", "internal"])
 def test_a_letter_cannot_cite_the_fraud_file_even_for_a_reader(db, users, maria, purpose):
     """Priya may read the fraud file, but no letter may cite it, under either purpose."""
-    run = start_run(db, users["priya"], maria["case"])
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
-        write_draft(db, users["priya"], run, maria["case"], [maria["notes"], maria["fraud"]], purpose=purpose)
+        write_draft(db, users["priya"], maria["run"], maria["case"], [maria["notes"], maria["fraud"]], purpose=purpose)
 
 
 def test_control_without_the_clearance_rule_the_fraud_letter_is_written(admin, users, maria):
