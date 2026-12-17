@@ -16,8 +16,9 @@ human approval first (I8). Routing is fixed by the node types: no model output p
     chain: [classify, confirm_facts, retrieve, draft, verify, approve, enqueue]
 
 Edges: each node goes to the next in `chain`. A `verify_citations` node that fails goes back to `retry_to` while
-attempts remain, then to `needs_human`. A `model_cited` node whose own check fails does the same. An `approve`
-that rejects goes to `needs_human`. The last node ends the run.
+attempts remain, then to `needs_human`. A `model_cited` node whose own check fails does the same, except when the
+confirmed facts changed: then it goes back to the `retrieve` node before it, so the redraft quotes sources found
+for the new facts. An `approve` that rejects goes to `needs_human`. The last node ends the run.
 """
 
 from __future__ import annotations
@@ -169,11 +170,17 @@ def compile_workflow(wf: dict[str, Any]) -> Any:
 
 
 def _after_failed_draft(state: n.RunState, wf: dict[str, Any]) -> str:
-    """A draft whose own citation check failed is retried as the verify node's retry policy allows."""
+    """A draft whose own check failed is retried as the verify node's retry policy allows. If the facts changed,
+    the retry starts at the retrieve node before the draft, since its sources were found for the old facts."""
     for spec in wf["nodes"].values():
         if spec["type"] == "verify_citations" and spec.get("retry_to"):
             if state.get("attempt", 0) <= int(spec.get("retries", 0)):
-                return str(spec["retry_to"])
+                target = str(spec["retry_to"])
+                if state.get("verify_result") == "facts_changed":
+                    chain = wf["chain"]
+                    earlier = [x for x in chain[: chain.index(target)] if wf["nodes"][x]["type"] == "retrieve"]
+                    return earlier[-1] if earlier else "needs_human"
+                return target
     return "needs_human"
 
 

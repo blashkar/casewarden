@@ -51,6 +51,8 @@ class RunState(TypedDict, total=False):
     attempt: int
     complaint_type: str | None
     proposed_event_date: str | None
+    # The version of the confirmed facts that chunk_ids were retrieved for; a draft needs them to be current.
+    facts_version: int | None
     verify_result: str | None
     decision: Literal["approve", "reject"] | None
     outcome: str | None  # answered | abstained | queued | needs_human
@@ -125,17 +127,20 @@ def retrieve(purpose: Purpose, as_of: Literal["question", "confirmed_event_date"
             else:
                 # The as-of date is the one a person confirmed, never the model's proposal.
                 c = conn.execute(
-                    """SELECT k.body, k.confirmed_type, k.confirmed_event_date FROM app.complaints k
-                       WHERE k.case_id = %s""",
+                    """SELECT k.body, k.confirmed_type, k.confirmed_event_date, k.facts_version
+                       FROM app.complaints k WHERE k.case_id = %s""",
                     (state["case_id"],),
                 ).fetchone()
                 if c is None or c["confirmed_event_date"] is None:
                     raise NodeError("facts_not_confirmed", state["run_id"])
                 query = f"{c['confirmed_type'].replace('_', ' ')} policy. {c['body']}"
                 when = c["confirmed_event_date"]
+                facts_version = c["facts_version"]
             # Letters are scoped to their own case (ADR-0006); staff questions see whatever RLS allows.
             scope = state["case_id"] if as_of == "confirmed_event_date" else None
             hits = retrieval.search(conn, runtime.context.embedder, query, when, k=k, case_id=scope)
+        if as_of == "confirmed_event_date":
+            return {"chunk_ids": [h.chunk_id for h in hits], "facts_version": facts_version}
         return {"chunk_ids": [h.chunk_id for h in hits]}
 
     return node
@@ -369,6 +374,9 @@ def model_cited() -> Node:
                 "SELECT confirmed_type, confirmed_event_date, facts_version FROM app.complaints WHERE case_id = %s",
                 (state["case_id"],),
             ).fetchone()
+            if facts is None or facts["facts_version"] != state.get("facts_version"):
+                # The sources were retrieved for other facts: retrieve again before writing anything.
+                return {"verify_result": "facts_changed", "attempt": version, "draft_id": None}
             context = ContextItems(tuple(retrieval.read_chunks(conn, state.get("chunk_ids", []))))
         from ..models import ComplaintFacts
 
@@ -426,7 +434,7 @@ def model_cited() -> Node:
         except psycopg.errors.CheckViolation as e:
             if "facts changed" not in str(e.diag.message_primary or ""):
                 raise
-            # Redraft from the new facts, as the retry policy allows; otherwise a person takes over.
+            # Retrieve and redraft from the new facts, as the retry policy allows; otherwise a person takes over.
             return {"verify_result": "facts_changed", "attempt": version, "draft_id": None}
         _fault(runtime, "model_cited:after")
         return {"draft_id": draft_id, "attempt": version, "verify_result": None}

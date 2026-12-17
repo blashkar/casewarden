@@ -70,18 +70,25 @@ def apply(conn: psycopg.Connection, migrations: Path = MIGRATIONS) -> list[str]:
     with conn.cursor(row_factory=tuple_row) as cur:
         done = {r[0]: r[1] for r in cur.execute("SELECT name, sha256 FROM public.schema_migrations")}
     applied = []
+    pending = []
     for path in sorted(migrations.glob("*.sql")):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if path.name in done:
             if done[path.name] != digest:
                 raise MigrationChanged(f"{path.name} changed after it was applied; run `make reset`")
             continue
+        pending.append((path, digest))
+    if pending:
+        # A migration may replace a definer function, which only its owner can do; they go back to cw_acl below,
+        # in the same transaction.
+        hand_definers(conn, "cw_owner")
+    for path, digest in pending:
         conn.execute("SET ROLE cw_owner")
         conn.execute(path.read_text())
         conn.execute("RESET ROLE")
         conn.execute("INSERT INTO public.schema_migrations (name, sha256) VALUES (%s, %s)", (path.name, digest))
         applied.append(path.name)
-    hand_definers_to_acl(conn)
+    hand_definers(conn, "cw_acl")
     # The checkpointer's own schema; its tables are created by langgraph's setup() as cw_checkpoint.
     conn.execute("CREATE SCHEMA IF NOT EXISTS lg AUTHORIZATION cw_checkpoint")
     conn.execute("ALTER ROLE cw_checkpoint SET search_path = lg")
@@ -89,13 +96,15 @@ def apply(conn: psycopg.Connection, migrations: Path = MIGRATIONS) -> list[str]:
     return applied
 
 
-def hand_definers_to_acl(conn: psycopg.Connection) -> None:
-    """Give every SECURITY DEFINER function in `app` to cw_acl, so they run with its narrow rights, not the
-    owner's. Done by the admin, so cw_owner never needs membership in a BYPASSRLS role."""
-    rows = conn.execute("""SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                           WHERE n.nspname = 'app' AND p.prosecdef""").fetchall()
+def hand_definers(conn: psycopg.Connection, role: str) -> None:
+    """Give every SECURITY DEFINER function in `app` to `role`: cw_acl after migrating, so they run with its
+    narrow rights, not the owner's. Done by the admin, so cw_owner never needs membership in a BYPASSRLS role."""
+    with conn.cursor(row_factory=tuple_row) as cur:
+        rows = cur.execute("""SELECT p.oid::regprocedure::text FROM pg_proc p
+                              JOIN pg_namespace n ON n.oid = p.pronamespace
+                              WHERE n.nspname = 'app' AND p.prosecdef""").fetchall()
     for (signature,) in rows:
-        conn.execute(sql.SQL("ALTER FUNCTION {} OWNER TO cw_acl").format(sql.SQL(signature)))
+        conn.execute(sql.SQL("ALTER FUNCTION {} OWNER TO {}").format(sql.SQL(signature), sql.Identifier(role)))
 
 
 def migrate(dsn: str | None = None) -> list[str]:

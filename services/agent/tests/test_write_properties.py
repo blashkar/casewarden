@@ -15,6 +15,9 @@ from test_rls_properties import GROUPS, STAFF, apply
 pytestmark = pytest.mark.db
 
 
+FACTS_DATE = "2026-01-01"
+
+
 @st.composite
 def scenarios(draw, documents: list[str], cases: list[str], fitting: dict[str, list[str]]):
     # Biased toward broad access and cleared documents, so that every rule is seen both allowing and refusing
@@ -26,7 +29,7 @@ def scenarios(draw, documents: list[str], cases: list[str], fitting: dict[str, l
         "case_grants": {c: draw(subsets) for c in cases},
         "cleared": {d: draw(st.sampled_from([True, True, True, False])) for d in documents},
         "case": (case := draw(st.sampled_from(cases))),
-        # Mostly sources that fit the case (policies and its own documents), sometimes any document at all.
+        # Mostly sources that fit the case (policies in force and its own documents), sometimes any document.
         "sources": draw(
             st.lists(
                 st.sampled_from(fitting[case]) if draw(st.integers(0, 3)) else st.sampled_from(documents),
@@ -40,6 +43,14 @@ def scenarios(draw, documents: list[str], cases: list[str], fitting: dict[str, l
         "approver": draw(st.sampled_from(STAFF)),
         "purpose": draw(st.sampled_from(["internal", "customer_letter"])),
     }
+
+
+def in_force(doc) -> bool:
+    """Not a policy, or the policy version in force on the facts date the scenarios use."""
+    until = doc.get("valid_to")
+    return doc["kind"] != "policy" or (
+        str(doc["valid_from"]) <= FACTS_DATE and (until is None or FACTS_DATE < str(until))
+    )
 
 
 class Oracle:
@@ -65,6 +76,9 @@ class Oracle:
 
         return all(self.w["cleared"][d] and fits(d) for d in docs)
 
+    def in_force(self, docs):
+        return all(in_force(self.docs[d]) for d in docs)
+
     def manager(self, u):
         return "managers" in self.groups(u)
 
@@ -73,7 +87,13 @@ class Oracle:
 
     def may_draft(self, u, purpose):
         s = self.w["sources"]
-        return purpose == "customer_letter" and self.reads_case(u) and self.reads_docs(u, s) and self.cleared(s)
+        return (
+            purpose == "customer_letter"
+            and self.reads_case(u)
+            and self.reads_docs(u, s)
+            and self.cleared(s)
+            and self.in_force(s)
+        )
 
     def may_approve(self, u):
         return self.sees_draft(u) and u != self.w["author"] and self.manager(u)
@@ -117,7 +137,7 @@ def ids(seeded):
 
 def test_writes_match_the_oracle(admin, ids, users, seeded):
     documents, cases = ids
-    fitting = {c: [d["id"] for d in seeded["documents"] if d["case_id"] in (None, c)] for c in cases}
+    fitting = {c: [d["id"] for d in seeded["documents"] if d["case_id"] in (None, c) and in_force(d)] for c in cases}
     seen: Counter = Counter()
 
     @settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
@@ -127,7 +147,9 @@ def test_writes_match_the_oracle(admin, ids, users, seeded):
         uid = users[w["user"]]
         with admin.transaction(force_rollback=True):
             apply(admin, w, ids, users)
-            admin.execute("UPDATE app.complaints SET confirmed_type = 'other', confirmed_event_date = '2026-01-01'")
+            admin.execute(
+                "UPDATE app.complaints SET confirmed_type = 'other', confirmed_event_date = %s", (FACTS_DATE,)
+            )
             run = as_admin(
                 admin,
                 """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
@@ -141,9 +163,13 @@ def test_writes_match_the_oracle(admin, ids, users, seeded):
             assert wrote == o.may_draft(w["user"], w["purpose"]), "draft"
             seen[("draft", wrote)] += 1
 
-            # 2. The author's draft exists (written as admin); the drawn user tries to approve it.
+            # 2. The author's draft exists (written as admin, bypassing the draft checks tested in step 1); the
+            #    drawn user tries to approve it.
             draft = _id()
+            admin.execute("RESET ROLE")
+            admin.execute("ALTER TABLE app.drafts DISABLE TRIGGER drafts_check")
             as_admin(admin, DRAFT, (draft, run, w["case"], 10, users[w["author"]], w["sources"]))
+            admin.execute("ALTER TABLE app.drafts ENABLE TRIGGER drafts_check")
             sha = as_admin(admin, "SELECT sha256 FROM app.drafts WHERE id = %s", (draft,)).fetchone()["sha256"]
             approved = attempt(
                 admin,

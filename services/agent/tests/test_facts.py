@@ -218,3 +218,21 @@ def test_control_copying_the_facts_records_ones_the_body_never_used(fresh, db, u
     finally:
         admin.execute(original)
         admin.commit()
+
+
+def policy(fresh, title_part, valid_from):
+    return next(
+        d["id"]
+        for d in fresh["documents"]
+        if d["kind"] == "policy" and title_part in d["title"] and str(d["valid_from"]) == valid_from
+    )
+
+
+def test_a_draft_may_not_quote_a_policy_version_not_in_force_on_its_facts_date(fresh, db, users):
+    """The facts say 12 September; the version that ended on 30 June is refused, the one in force is accepted."""
+    case = case_of(fresh, users, "maria")
+    run = start_run(db, users["sam"], case)
+    old, current = policy(fresh, "Scam", "2025-01-01"), policy(fresh, "Scam", "2026-07-01")
+    with pytest.raises(psycopg.errors.CheckViolation, match="not in force"):
+        write_draft(db, users["sam"], run, case, [old])
+    write_draft(db, users["sam"], run, case, [current])
