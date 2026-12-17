@@ -1,43 +1,62 @@
-# ADR-0009: Time budgets for one request
+# ADR-0009: Steps run in the background, within a time budget
 
 ## Context
 
 A step of a run (a segment, from one pause to the next) can make several model calls: proposing the facts; then
 retrieving, planning the letter, and planning it again if its citations fail; or up to six tool-calling steps for
 the agent's answer. Each call may take up to its client timeout (120 seconds for the local model) and is retried
-once. The web front end calls the agent service and waits for the step to finish. If the front end stops waiting
-while the service is still working, the officer is told something false, and the run, which holds its run lock
-until the step ends (ADR-0003), answers `run_busy` to anything they try.
+once. Tied to the HTTP request that started it, such a step outlasts any reasonable wait: the front end gives up
+while the service is still working, tells the officer something false, and the run, which holds its lock until
+the step ends (ADR-0003), answers `run_busy` to anything they try.
 
 ## Decision
 
-- **One budget per step, one setting.** `CW_STEP_BUDGET_SECONDS` (default 300) is how long one request may spend
-  running a step. The service sets a deadline at the start of every segment, and `ModelCall` starts no attempt
-  whose call timeout would run past it: the call fails as `out_of_time`, which each node already handles as a model
-  failure (an abstention, an unproposed fact, or a letter handed to a person). So the model calls of a step end
-  within its budget.
-- **The front end waits longer than the budget.** It waits the same `CW_STEP_BUDGET_SECONDS`, read from its own
-  environment, plus a 60-second margin for retrieval, the database and the network, which the budget does not
-  bound. The two defaults are one number: `tests/test_guards.py` fails if the service's and the front end's
-  differ, and a web unit test checks that the wait always exceeds the budget.
-- **A wait that still runs out says so.** The front end reports `still_working`, not a refusal: the run page says
-  the run is still working and to refresh, a reply that is still starting leads back to the case page and its
-  open run, and a question asks to be asked again.
-- Staff questions (`POST /questions`) stay synchronous under the same budget.
+- **Actions answer `202` and the step runs in the background.** Starting a complaint, confirming facts, deciding
+  and retrying each take the run's lock, check, and commit their own writes (the run, the facts, the approval) as
+  the user, then answer `202` with the run `running` and `in_progress`. The step that follows runs on a bounded
+  pool of worker threads (`CW_STEP_WORKERS`, default 4), as the same user (I5), and the lock passes to it: it is
+  held from the request's checks to the end of the step, so a second action meanwhile answers `run_busy`. A
+  validation failure is still answered at once, with nothing started.
+- **A full pool writes nothing.** A worker is reserved before any write; when none is free the action answers `503`
+  with `Retry-After` and a `Problem` (`at_capacity`), and the same request can be sent again.
+- **The run page follows the run.** `GET /runs/{id}` reports `in_progress` (read from `pg_locks`, without taking
+  the lock). While it is true, the page re-renders from the server after 1, 2 and 4 seconds, then every 8, and
+  its status line, a polite live region, announces where the run stopped. Retry is offered only when no step is
+  under way.
+- **A restart loses no action.** A process that dies mid-step takes its lock with it: the run stays `running`, not
+  in progress, and can be retried; steps with effects find their stored rows (ADR-0003). An action whose step never
+  started is simply sent again: facts are rewritten, and a decision the approver already recorded on the draft
+  stands, so it resumes the run without a second approval.
+- **One budget per step.** `CW_STEP_BUDGET_SECONDS` (default 300) bounds the model calls of a step: each segment
+  carries a deadline, and `ModelCall` starts no attempt whose call timeout would run past it; the call fails as
+  `out_of_time`, which every node handles as a model failure (an abstention, an unproposed fact, or a letter handed
+  to a person). Retrieval, embedding (each query has its own 30-second timeout) and the database are not counted
+  against it; they usually take seconds, but up to six agent searches can take longer, so the budget is a bound on
+  model time only.
+- **Staff questions stay synchronous.** `POST /questions` answers within the request, under the same budget: a
+  question has no pause to come back to, and the asker waits for the answer. The front end waits the budget plus a
+  60-second margin for retrieval and the network, read from the same `CW_STEP_BUDGET_SECONDS`; the margin is
+  typical, not a bound, so a wait that still runs out is reported as `still_working`, never as a refusal. A guard
+  test keeps the service's and the front end's defaults equal.
 
 ## Alternatives considered
 
-- **Two independent timeouts, tuned by hand.** That is what drifted: a front-end wait shorter than one model call
-  and its retry.
-- **Cancelling the step when the front end gives up.** A step cannot be safely interrupted between a model call and
-  the write that records it; it is left to finish, and its effects are keyed so a later retry does not repeat them.
+- **Holding the request for the whole step.** It ties long model work to an HTTP timeout and to the client staying
+  connected.
+- **Server-sent events instead of polling.** They save a few requests per step at the cost of a long-lived
+  connection through every proxy; polling with backoff is enough at a step's timescale.
+- **A separate job queue (a table and a worker process).** It survives restarts by itself, but the run's checkpoint
+  and lock already give a restarted run a safe retry, so a queue adds a component without adding safety here.
+- **Cancelling a step when its client goes away.** A step cannot be safely interrupted between a model call and the
+  write that records it; it is left to finish, and its effects are keyed so a retry does not repeat them.
 
 ## Consequences
 
-- A step whose calls need more than the budget ends without them, and the run takes the model-failure path: a
-  person picks it up, or the officer retries.
-- The budget is a bound on waiting, not a quality setting: a slower model needs a larger budget, set once.
-- Long model work is still tied to an HTTP request. Running steps in the background, with the request answering
-  `202` and the page following the run's status, removes that tie; this record will be updated when it does.
-- Tests: a call that could not end before the deadline is not started; a step with a budget shorter than one call
-  makes no call and hands the letter to a person; the defaults agree; and the wait exceeds the budget.
+- Clients start an action and follow the run; the web front end does both, and API clients poll `GET /runs/{id}`.
+- Capacity is explicit: at most `CW_STEP_WORKERS` steps at once per service process, and `503` beyond that.
+- A step whose model calls need more than the budget ends without them, and a person picks the run up or the
+  officer retries; a slower model needs a larger budget, set once.
+- Tests: an action answers `202` with its writes committed and the step finishes in the background; a second action
+  during a step answers `run_busy`; a full service answers `503` and writes nothing; a step whose process dies
+  leaves a retryable run; deciding again after an interrupted resume counts one approval; a call that could not end
+  before the deadline is not started; the budget defaults agree; the browser flows pass unchanged.

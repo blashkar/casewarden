@@ -48,6 +48,8 @@ class RunView(BaseModel):
     waiting_for: Pause | None
     verify_result: str | None
     stop_code: str | None
+    # A step of the run is under way (it holds the run's lock): poll again until it is not.
+    in_progress: bool
 
 
 class RunStatusView(RunView):

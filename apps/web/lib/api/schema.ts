@@ -104,6 +104,7 @@ export type QuestionView = {
   waiting_for: "confirm_facts" | "approve" | null;
   verify_result: string | null;
   stop_code: string | null;
+  in_progress: boolean;
   answer: Answer | null;
 };
 
@@ -114,6 +115,7 @@ export type RunStatusView = {
   waiting_for: "confirm_facts" | "approve" | null;
   verify_result: string | null;
   stop_code: string | null;
+  in_progress: boolean;
   case_id: string | null;
 };
 
@@ -124,6 +126,7 @@ export type RunView = {
   waiting_for: "confirm_facts" | "approve" | null;
   verify_result: string | null;
   stop_code: string | null;
+  in_progress: boolean;
 };
 
 export type Source = {

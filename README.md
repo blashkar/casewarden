@@ -290,8 +290,7 @@ step. A test that only passes on its one retry fails the run.
 - [ADR-0007](docs/adr/0007-confirmed-facts.md) Confirmed facts are attributed, audited and bound to the letter
 - [ADR-0008](docs/adr/0008-retrieval-pipeline.md) A measured retrieval pipeline, with the permission boundary before
   every stage
-- [ADR-0009](docs/adr/0009-time-budgets.md) Time budgets for one request: one step budget, and a front end
-  that waits longer
+- [ADR-0009](docs/adr/0009-time-budgets.md) Steps run in the background, within a time budget
 
 The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.

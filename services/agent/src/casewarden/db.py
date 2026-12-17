@@ -4,6 +4,7 @@ user's identity into another's request."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Literal
@@ -26,6 +27,30 @@ def _reset(conn: psycopg.Connection[DictRow]) -> None:
     conn.autocommit = True
     conn.execute("RESET ALL")
     conn.autocommit = False
+
+
+def run_lock_key(run_id: UUID | str) -> int:
+    """The advisory-lock key of a run: the first eight bytes of its id, as a signed 64-bit integer."""
+    return int.from_bytes(UUID(str(run_id)).bytes[:8], "big", signed=True)
+
+
+class RunLock:
+    """A held run lock. `release()` frees it and returns its connection to the pool; a second call does nothing."""
+
+    def __init__(self, pool: ConnectionPool[psycopg.Connection[DictRow]], conn: psycopg.Connection[DictRow], key: int):
+        self._pool, self._conn, self._key = pool, conn, key
+        self._lock = threading.Lock()
+        self.released = False
+
+    def release(self) -> None:
+        with self._lock:
+            if self.released:
+                return
+            self.released = True
+        try:
+            self._conn.execute("SELECT pg_advisory_unlock(%s)", (self._key,))
+        finally:
+            self._pool.putconn(self._conn)
 
 
 class Database:
@@ -53,19 +78,32 @@ class Database:
         self.locks.close()
         self.pool.close()
 
-    @contextmanager
-    def run_lock(self, run_id: UUID | str) -> Iterator[bool]:
-        """Try to take the lock on one run for the length of the block; yields whether it was taken. A session
-        lock, so it is released when the block ends, or with the connection if the process dies."""
-        key = int.from_bytes(UUID(str(run_id)).bytes[:8], "big", signed=True)
-        with self.locks.connection() as conn:
+    def try_lock_run(self, run_id: UUID | str) -> RunLock | None:
+        """Take the lock on one run, or None if another holder has it. A session lock on its own pooled connection:
+        it stays held until `release()`, from whichever thread the work moved to, or until the connection closes
+        with the process."""
+        key = run_lock_key(run_id)
+        conn = self.locks.getconn()
+        try:
             row = conn.execute("SELECT pg_try_advisory_lock(%s) AS taken", (key,)).fetchone()
-            taken = bool(row and row["taken"])
-            try:
-                yield taken
-            finally:
-                if taken:
-                    conn.execute("SELECT pg_advisory_unlock(%s)", (key,))
+        except BaseException:
+            self.locks.putconn(conn)
+            raise
+        if not (row and row["taken"]):
+            self.locks.putconn(conn)
+            return None
+        return RunLock(self.locks, conn, key)
+
+    def run_in_progress(self, run_id: UUID | str) -> bool:
+        """Whether any session holds the run's lock, read from pg_locks without taking it."""
+        key = run_lock_key(run_id) & 0xFFFFFFFFFFFFFFFF
+        with self.locks.connection() as conn:
+            row = conn.execute(
+                """SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+                                  AND classid = %s AND objid = %s AND objsubid = 1) AS held""",
+                (key >> 32, key & 0xFFFFFFFF),
+            ).fetchone()
+        return bool(row and row["held"])
 
     def embed_models(self) -> set[str]:
         """The embedding models the stored chunk vectors were made with (names only; no user needed)."""
