@@ -9,7 +9,7 @@ import { runPath, uuidOrThrow } from "@/lib/ids";
 import { setting } from "@/lib/env";
 import { currentUser, SESSION_COOKIE } from "@/lib/session";
 import { signSession } from "@/lib/tokens";
-import type { Answer, RunView } from "@/lib/types";
+import type { Answer, QuestionView, RunView } from "@/lib/types";
 
 async function requireUser(): Promise<string> {
   const user = await currentUser();
@@ -50,7 +50,7 @@ export type AskState = { view?: RunView; answer?: Answer | null; error?: string 
 export async function ask(_: AskState, form: FormData): Promise<AskState> {
   const user = await requireUser();
   try {
-    const result = await agent<RunView & { answer: Answer | null }>(user, "/questions", {
+    const result = await agent<QuestionView>(user, "/questions", {
       method: "POST",
       body: {
         question: String(form.get("question") ?? ""),

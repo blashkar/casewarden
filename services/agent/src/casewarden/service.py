@@ -27,6 +27,9 @@ from .graphs.nodes import Ctx, NodeError
 from .models import Model
 
 WORKFLOWS = ("policy_qa", "policy_qa_agent", "complaint")
+RunStatus = Literal["running", "waiting", "stopped", "needs_human", "done", "failed"]
+Outcome = Literal["answered", "abstained", "queued", "needs_human"]
+Pause = Literal["confirm_facts", "approve"]
 
 
 def _display_text(title: str, text: str | None) -> str | None:
@@ -41,7 +44,7 @@ def _display_text(title: str, text: str | None) -> str | None:
 CLOSED = ("done", "needs_human", "failed")
 
 
-def _waiting_for(snapshot: Any) -> str | None:
+def _waiting_for(snapshot: Any) -> Pause | None:
     """The kind of pause a run is at ("confirm_facts" or "approve"), or None if it is not paused."""
     return next((i.value.get("kind") for t in snapshot.tasks for i in t.interrupts), None)
 
@@ -88,9 +91,9 @@ def _stop_code(e: Exception) -> str:
 @dataclass
 class RunView:
     run_id: str
-    status: str
-    outcome: str | None
-    waiting_for: str | None
+    status: RunStatus
+    outcome: Outcome | None
+    waiting_for: Pause | None
     answer_id: str | None = None
     draft_id: str | None = None
     verify_result: str | None = None
@@ -169,10 +172,8 @@ class Service:
             trace.get_current_span().add_event("casewarden.segment_error", {"casewarden.stop_code": code})
         snapshot = graph.get_state(config)
         values = snapshot.values
-        waiting = None
-        for task in snapshot.tasks:
-            for intr in task.interrupts:
-                waiting = intr.value.get("kind")
+        waiting = _waiting_for(snapshot)
+        status: RunStatus
         if waiting:
             status, outcome = "waiting", None
         else:
@@ -263,6 +264,7 @@ class Service:
         waiting_for = None if run["status"] in CLOSED else _waiting_for(snapshot)
         # A run is waiting exactly while its checkpoint is paused for a person; a run recorded as waiting that is
         # not paused stopped between its pause and its next one. A closed run stays closed.
+        status: RunStatus
         if waiting_for is not None:
             status = "waiting"
         elif run["status"] == "waiting":

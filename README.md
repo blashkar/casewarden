@@ -18,8 +18,8 @@ such as healthcare records, legal matters, HR files, government casework or inte
   without a citation check and a human approval. A tool-calling agent mode searches under the same permissions.
 - **Side effects:** human approval bound to a draft's hash, an outbox that queues one letter per run across crashes
   and races, and a leased dispatcher that re-checks validity before sending.
-- **Interfaces:** a FastAPI service, an MCP server and a Next.js front end; identity comes only from a 60-second
-  signed token.
+- **Interfaces:** a FastAPI service, an MCP server and a Next.js front end whose API types are generated from the
+  service's OpenAPI schema; identity comes only from a 60-second signed token.
 - **Evidence:** each rule is attacked by a test, most with a control that removes the rule and shows the attack
   then succeeds. Model behaviour is reported as rates with intervals. A pre-registered held-out comparison is
   written but not yet run.
@@ -310,8 +310,7 @@ TypeScript code, and Dependabot proposes grouped dependency updates weekly. See 
 report a vulnerability.
 
 Not built yet:
-- the pre-registered held-out evaluation, with its blind hand audit;
-- generated TypeScript types from the API's OpenAPI schema (they are hand-written).
+- the pre-registered held-out evaluation, with its blind hand audit.
 
 ## Licence
 

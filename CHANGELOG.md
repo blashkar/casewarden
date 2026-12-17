@@ -13,6 +13,9 @@ the database schema or a retrieval config's hash.
   workflows, with the fake and the local model, reported as rates in the threat model, and a regression test for
   each attack against a model that obeys it.
 - `corpus/generate_heldout.py`, the generator for the pre-registered held-out question set.
+- **Typed API contract:** every route declares a response model, and every error body is a `Problem`. The OpenAPI
+  schema and the web app's types are generated from them (`casewarden-openapi`) into `apps/web/lib/api`, and a
+  test fails when either is out of date.
 
 ## [0.2.0] - 2026-12-17
 
