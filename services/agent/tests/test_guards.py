@@ -8,7 +8,8 @@ from pathlib import Path
 import casewarden
 
 SRC = Path(casewarden.__file__).parent
-ADMIN_ALLOWED = {"migrate.py", "seed.py", "evals.py", "config.py"}
+ADMIN_ALLOWED = {"migrate.py", "seed.py", "evals.py", "injection.py", "config.py"}
+STUDIES = {"evals", "injection"}  # read as the admin; service code never imports them
 
 
 def test_only_migrate_seed_and_evals_use_the_admin_connection():
@@ -19,10 +20,16 @@ def test_only_migrate_seed_and_evals_use_the_admin_connection():
     assert users <= ADMIN_ALLOWED, users - ADMIN_ALLOWED
 
 
-def test_service_code_does_not_import_the_eval_module():
+def test_service_code_does_not_import_the_study_modules():
     for p in SRC.rglob("*.py"):
-        if p.name != "evals.py":
-            assert "evals" not in re.findall(r"from \.+(\w+) import|import casewarden\.(\w+)", p.read_text())
+        if p.stem not in STUDIES:
+            imported = {
+                name
+                for pair in re.findall(r"from \.+(\w+) import|import casewarden\.(\w+)", p.read_text())
+                for name in pair
+                if name
+            }
+            assert not imported & STUDIES, (p.name, imported & STUDIES)
 
 
 def test_ci_and_the_agent_image_use_the_same_uv():

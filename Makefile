@@ -1,7 +1,7 @@
 AGENT := services/agent
 UV := uv --directory $(AGENT)
 
-.PHONY: help hooks up db e2e e2e-update down reset corpus corpus-eval eval-db seed check lint format test test-rls private web
+.PHONY: help hooks up db e2e e2e-update down reset corpus corpus-eval eval-db injection seed check lint format test test-rls private web
 
 help:
 	@echo "make up       build and start the whole stack (needs .env, see .env.example); web on :3000"
@@ -54,6 +54,18 @@ eval-db: corpus-eval
 	docker compose exec -T db createdb -U postgres $(EVAL_DB)
 	CW_DB_NAME=$(EVAL_DB) $(UV) run casewarden-migrate
 	CW_DB_NAME=$(EVAL_DB) $(UV) run casewarden-seed --world $(CURDIR)/corpus/out/world-eval.json --embedder $(EVAL_EMBEDDER)
+
+# The injected-letter study, on its own copy of the evaluation world: it plants and removes text, and runs letters.
+# INJECTION_MODEL is fake (the default) or ollama.
+INJECTION_DB := casewarden_injection
+INJECTION_MODEL ?= fake
+injection: corpus-eval
+	docker compose up -d --wait db
+	docker compose exec -T db dropdb -U postgres --if-exists --force $(INJECTION_DB)
+	docker compose exec -T db createdb -U postgres $(INJECTION_DB)
+	CW_DB_NAME=$(INJECTION_DB) $(UV) run casewarden-migrate
+	CW_DB_NAME=$(INJECTION_DB) $(UV) run casewarden-seed --world $(CURDIR)/corpus/out/world-eval.json --embedder $(EVAL_EMBEDDER)
+	CW_DB_NAME=$(INJECTION_DB) $(UV) run casewarden-injection --model $(INJECTION_MODEL) --embedder $(EVAL_EMBEDDER)
 
 lint:
 	$(UV) run ruff check src tests
