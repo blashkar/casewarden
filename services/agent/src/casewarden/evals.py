@@ -44,7 +44,7 @@ from psycopg.rows import dict_row
 
 from . import leaks, metrics, rerank, retrieval, rewrite
 from .config import REPO, settings
-from .embed import check_embedder, make_embedder
+from .embed import check_embedder, make_embedder, to_pgvector
 from .models import ANSWER_PROMPTS, DEFAULT_ANSWER_PROMPT, ContextItems, Model, ModelCall, ModelError, make_model
 from .seed import NS, chunk
 from .verify import normalise, verify
@@ -892,6 +892,107 @@ def stages_report(path: Path) -> str:
     return "\n".join(out)
 
 
+class _QueryOnce:
+    """Embeds each question once, however many searches use it."""
+
+    def __init__(self, embedder: Any):
+        self.embedder, self.name = embedder, embedder.name
+        self.seen: dict[str, Any] = {}
+
+    def documents(self, texts: list[str]) -> Any:
+        return self.embedder.documents(texts)
+
+    def query(self, text: str) -> Any:
+        if text not in self.seen:
+            self.seen[text] = self.embedder.query(text)
+        return self.seen[text]
+
+
+def index_study(world_path: Path = WORLD, embedder_spec: str | None = None) -> str:
+    """Vector search through the HNSW index against exact search, under RLS as each question's asker (answerable
+    and forbidden askers alike), on a freshly vacuumed table. For each index configuration: how often it returns
+    fewer rows than exact search, and its recall of exact search's top K and top FANOUT, counting a tie at the
+    cut-off distance as found. Also reports which plan Postgres picks on its own. Time is relative to exact search,
+    never absolute."""
+    from .db import Database
+
+    s = settings()
+    world = json.loads(world_path.read_text())
+    embedder = _QueryOnce(make_embedder(embedder_spec or s.embedder, s.ollama_url, REPO / ".cache" / "embeddings"))
+    users = {u["handle"]: u["id"] for u in world["users"]}
+    hnsw = retrieval.RETRIEVAL_CONFIGS["vector_only+hnsw"]
+    configs = [hnsw, dataclasses.replace(hnsw, name="vector_only+hnsw, no iterative scan", iterative_scan="off")]
+    exact = retrieval.VECTOR_ONLY
+    rows: dict[str, list[dict[str, Any]]] = {c.name: [] for c in configs}
+    seconds: dict[str, float] = {c.name: 0.0 for c in [exact, *configs]}
+    every = cases(world)
+    app = Database(s.dsn("cw_app"))
+    try:
+        check_embedder(app.embed_models(), embedder.name)
+        with psycopg.connect(s.dsn("postgres"), row_factory=dict_row, autocommit=True) as admin:
+            check_seeded(admin, world)
+            admin.execute("VACUUM ANALYZE app.chunks")
+        planner_uses_index = None
+        for case in every:
+            as_of = date.fromisoformat(case["as_of"])
+            q = case["question"]
+            embedder.query(q)  # embedded before the clocks start, so every search is timed on search alone
+            with app.as_user(users[case["asker"]]) as conn:
+                if planner_uses_index is None:
+                    params = {"as_of": as_of, "q": to_pgvector(embedder.query(q)), "limit": FANOUT}
+                    plan = conn.execute(
+                        "EXPLAIN " + retrieval.vector_sql("exact"), params | {"case_id": None, "kinds": None}
+                    )
+                    planner_uses_index = any("chunks_embedding_hnsw" in r["QUERY PLAN"] for r in plan)
+                t0 = time.perf_counter()
+                truth = retrieval.vector_ids(conn, embedder, q, as_of, FANOUT, config=exact)
+                seconds[exact.name] += time.perf_counter() - t0
+                found = {}
+                for c in configs:
+                    t0 = time.perf_counter()
+                    found[c.name] = retrieval.vector_ids(conn, embedder, q, as_of, FANOUT, config=c)
+                    seconds[c.name] += time.perf_counter() - t0
+                ids = list({*truth, *(i for f in found.values() for i in f)})
+                dist = {
+                    str(r["id"]): r["d"]
+                    for r in conn.execute(
+                        "SELECT id, embedding <=> %s::vector AS d FROM app.chunks WHERE id = ANY(%s::uuid[])",
+                        (to_pgvector(embedder.query(q)), ids),
+                    )
+                }
+            for c in configs:
+                got = found[c.name]
+                row: dict[str, Any] = {"short": len(got) < len(truth)}
+                for depth in (K, FANOUT):
+                    top = truth[:depth]
+                    cut = max((dist[i] for i in top), default=0.0)
+                    row[f"recall@{depth}"] = sum(dist[i] <= cut + 1e-9 for i in got[:depth]) / len(top) if top else 1.0
+                rows[c.name].append(row)
+    finally:
+        app.close()
+    lines = [
+        f"Index study: {len(every)} questions with their askers, {embedder.name}, vacuumed table, "
+        f"top {FANOUT} under RLS.",
+        "Planner's own choice for exact-ordered search: "
+        + ("the HNSW index." if planner_uses_index else "not the HNSW index."),
+        "",
+        f"| Configuration | Fewer rows than exact | Recall@{K} | Recall@{FANOUT} | Time vs exact |",
+        "|---|---|---|---|---|",
+    ]
+    for c in configs:
+        rs = rows[c.name]
+        recall = {}
+        for depth in (K, FANOUT):
+            values = [r[f"recall@{depth}"] for r in rs]
+            lo, hi = bootstrap_ci(values)
+            recall[depth] = f"{sum(values) / len(values):.3f} [{lo:.3f}, {hi:.3f}]"
+        lines.append(
+            f"| {c.name} | {_rate(rs, 'short')} | {recall[K]} | {recall[FANOUT]} | "
+            f"{seconds[c.name] / seconds[exact.name]:.2f}x |"
+        )
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Development evaluation of the three retrieval systems")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -924,6 +1025,9 @@ def main(argv: list[str] | None = None) -> None:
     st.add_argument("--seed", type=int, default=0)
     st.add_argument("--prompt", choices=sorted(ANSWER_PROMPTS), default=DEFAULT_ANSWER_PROMPT)
     st.add_argument("--world", type=Path, default=WORLD)
+    ix = sub.add_parser("index", help="HNSW against exact vector search under RLS: shortfall and recall")
+    ix.add_argument("--embedder", default=settings().embedder)
+    ix.add_argument("--world", type=Path, default=WORLD)
     rep = sub.add_parser("report")
     rep.add_argument("path", type=Path)
     args = ap.parse_args(argv)
@@ -953,6 +1057,8 @@ def main(argv: list[str] | None = None) -> None:
         )
         print(path)
         print(stages_report(path))
+    elif args.cmd == "index":
+        print(index_study(args.world, args.embedder))
     elif args.cmd == "retrieval":
         print(ablation(args.world, args.embedder, args.rerank, tuple(args.rewrite)))
     elif "stages" in json.loads(args.path.read_text().splitlines()[0])["meta"]:
