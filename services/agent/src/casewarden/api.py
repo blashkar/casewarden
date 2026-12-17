@@ -26,9 +26,8 @@ from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
 from .db import Database
 from .embed import check_embedder, make_embedder
-from .graphs.nodes import NodeError
 from .models import make_model
-from .service import NotFound, RunView, Service, WrongState
+from .service import NotFound, RunStopped, RunView, Service, WrongState
 
 AUDIENCE = "agent"
 # Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
@@ -43,6 +42,7 @@ NO_CONTENT_ROUTES = {
     ("GET", "/runs/{run_id}/facts"),
     ("POST", "/runs/{run_id}/facts"),
     ("POST", "/runs/{run_id}/decision"),
+    ("POST", "/runs/{run_id}/retry"),
 }
 MAX_TTL = 60
 
@@ -115,6 +115,7 @@ def view(v: RunView) -> dict[str, Any]:
         "outcome": v.outcome,
         "waiting_for": v.waiting_for,
         "verify_result": v.verify_result,
+        "stop_code": v.stop_code,
     }
 
 
@@ -146,11 +147,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     def wrong_state(_: Request, __: WrongState) -> JSONResponse:
         return JSONResponse({"detail": "wrong_state"}, 409)
 
-    @app.exception_handler(NodeError)
-    def stopped(_: Request, e: NodeError) -> JSONResponse:
-        # A workflow step refused to continue (its error codes carry ids only, never content); the run keeps its
-        # last checkpoint and can be retried.
-        return JSONResponse({"detail": "run_stopped", "code": e.code}, 409)
+    @app.exception_handler(RunStopped)
+    def stopped(_: Request, e: RunStopped) -> JSONResponse:
+        # A step raised an error; the run keeps its last checkpoint, is recorded as stopped and can be retried.
+        return JSONResponse({"detail": "run_stopped", "code": e.code, "run_id": e.run_id}, 409)
 
     @app.exception_handler(psycopg.errors.InsufficientPrivilege)
     def forbidden(_: Request, __: Exception) -> JSONResponse:
@@ -240,6 +240,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.post("/runs/{run_id}/decision")
     def decide(run_id: UUID, body: Decision, uid: User) -> dict[str, Any]:
         return view(service.decide(uid, str(run_id), body.decision))
+
+    @app.post("/runs/{run_id}/retry")
+    def retry(run_id: UUID, uid: User) -> dict[str, Any]:
+        return view(service.recover(uid, str(run_id)))
 
     return app
 

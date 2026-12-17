@@ -21,7 +21,11 @@ not remove text already saved, and the checkpointer's tables would need the same
   access to `lg`.
 - Interrupt nodes contain only the interrupt; what a person decides is written through the API, as them, before the
   run resumes. The resume value carries nothing that is trusted.
-- Node errors carry codes and ids; their text may be stored as a pending write.
+- Node errors carry codes and ids; their text may be stored as a pending write. A step that raises an error
+  leaves the run `stopped` with a short code (`runs.stop_code`), never the error's message. A run is `running`
+  while a segment runs, so one whose process ended mid-step stays `running`. Either can be retried from its last
+  checkpoint (`POST /runs/{id}/retry`), as the user who retries; steps with effects find their stored rows. A run
+  is reported as `waiting` only while it is paused for a person.
 - The agent's tool-calling loop runs inside one node, so tool results (document text) live only in that loop's
   memory.
 
@@ -38,4 +42,5 @@ not remove text already saved, and the checkpointer's tables would need the same
   complaints, answers and letters; a positive control that puts text in state must be caught.
 - Nodes re-read text, which costs queries; at this size it is negligible.
 - A crash at any of seven points in the complaint workflow still queues exactly one letter
-  (`tests/test_complaint.py`).
+  (`tests/test_complaint.py`). A step that fails stops the run with its code, and a retry finishes it with one
+  draft (`tests/test_api.py`, and in the browser `e2e/unhappy.spec.ts`).

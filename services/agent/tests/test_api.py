@@ -15,9 +15,8 @@ from casewarden.api import create_app, mint_token
 from casewarden.checkpoints import postgres_checkpointer
 from casewarden.config import settings
 from casewarden.embed import HashEmbedder
-from casewarden.graphs.nodes import NodeError
 from casewarden.models import FakeModel
-from casewarden.service import Service
+from casewarden.service import RunStopped, Service
 
 pytestmark = pytest.mark.db
 SECRET = "test-secret-" + "x" * 40
@@ -115,12 +114,93 @@ def test_a_step_that_stops_the_run_is_a_coded_conflict_not_a_server_error(users)
         model = FakeModel()
 
         def ask(self, *_: object) -> None:
-            raise NodeError("question_unreadable", "run-1")
+            raise RunStopped("run-1", "question_unreadable")
 
     r = TestClient(create_app(Stopped(), SECRET)).post(  # type: ignore[arg-type]
         "/questions", json={"question": "What is the cap?", "as_of": "2026-09-12"}, headers=auth(users["sam"])
     )
-    assert r.status_code == 409 and r.json() == {"detail": "run_stopped", "code": "question_unreadable"}
+    assert r.status_code == 409
+    assert r.json() == {"detail": "run_stopped", "code": "question_unreadable", "run_id": "run-1"}
+
+
+class StepError(Exception):
+    """Raised by a step: unlike a killed process, the service sees it and records the run as stopped."""
+
+
+class Crash(BaseException):
+    """Ends the step as a killed process would: nothing in the service catches it."""
+
+
+def failing_once(point, error):
+    fired = []
+
+    def fault(p):
+        if p == point and not fired:
+            fired.append(p)
+            raise error
+
+    return fault
+
+
+def service_with(db, fault):
+    return Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")), fault)
+
+
+def test_a_run_whose_step_fails_is_stopped_and_can_be_retried(db, fresh, users, admin):
+    client = TestClient(create_app(service_with(db, failing_once("model_cited:before", StepError())), SECRET))
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    r = client.post(f"/runs/{run_id}/facts", json=facts, headers=auth(users["sam"]))
+    assert r.status_code == 409
+    assert r.json() == {"detail": "run_stopped", "code": "step_failed", "run_id": run_id}
+
+    status = client.get(f"/runs/{run_id}", headers=auth(users["sam"])).json()
+    assert (status["status"], status["stop_code"], status["waiting_for"]) == ("stopped", "step_failed", None)
+    row = admin.execute("SELECT status, stop_code FROM app.runs WHERE id = %s", (run_id,)).fetchone()
+    assert (row["status"], row["stop_code"]) == ("stopped", "step_failed")
+
+    assert client.post(f"/runs/{run_id}/retry", headers=auth(users["olu"])).status_code == 404
+    retried = client.post(f"/runs/{run_id}/retry", headers=auth(users["sam"])).json()
+    assert (retried["status"], retried["waiting_for"], retried["stop_code"]) == ("waiting", "approve", None)
+
+    done = client.post(f"/runs/{run_id}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
+    assert done.json()["outcome"] == "queued"
+    n = admin.execute("SELECT count(*) FROM app.drafts WHERE run_id = %s", (run_id,)).fetchone()["count"]
+    assert n == 1
+
+
+def test_only_a_run_between_pauses_can_be_retried(client, fresh, users):
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    paused = client.post(f"/runs/{run_id}/retry", headers=auth(users["sam"]))
+    assert paused.status_code == 409 and paused.json() == {"detail": "wrong_state"}
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    client.post(f"/runs/{run_id}/facts", json=facts, headers=auth(users["sam"]))
+    client.post(f"/runs/{run_id}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
+    finished = client.post(f"/runs/{run_id}/retry", headers=auth(users["priya"]))
+    assert finished.status_code == 409 and finished.json() == {"detail": "wrong_state"}
+
+
+def test_a_run_is_reported_waiting_only_while_paused(db, fresh, users, admin):
+    """A process that ends mid-step leaves the run running, and a retry finishes the step. A run recorded as
+    waiting that is not paused is reported as stopped, never as waiting."""
+    service = service_with(db, failing_once("model_cited:before", Crash()))
+    client = TestClient(create_app(service, SECRET))
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    with pytest.raises(Crash):
+        service.confirm_facts(users["sam"], run_id, "transfer_scam", date(2026, 9, 12))
+    status = client.get(f"/runs/{run_id}", headers=auth(users["sam"])).json()
+    assert (status["status"], status["waiting_for"]) == ("running", None)
+
+    admin.execute("UPDATE app.runs SET status = 'waiting' WHERE id = %s", (run_id,))
+    admin.commit()
+    status = client.get(f"/runs/{run_id}", headers=auth(users["sam"])).json()
+    assert (status["status"], status["waiting_for"]) == ("stopped", None)
+
+    retried = client.post(f"/runs/{run_id}/retry", headers=auth(users["sam"])).json()
+    assert (retried["status"], retried["waiting_for"]) == ("waiting", "approve")
 
 
 def test_a_run_you_cannot_see_is_not_found(client, users, fresh):

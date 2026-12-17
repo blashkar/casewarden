@@ -13,6 +13,7 @@ from datetime import date
 from typing import Any, Literal
 from uuid import uuid4
 
+import psycopg
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
@@ -20,7 +21,7 @@ from langgraph.types import Command
 from .db import Database
 from .embed import Embedder
 from .graphs.compiler import compile_workflow, load
-from .graphs.nodes import Ctx
+from .graphs.nodes import Ctx, NodeError
 from .models import Model
 
 WORKFLOWS = ("policy_qa", "policy_qa_agent", "complaint")
@@ -47,6 +48,25 @@ class WrongState(Exception):
     pass
 
 
+class RunStopped(Exception):
+    """A step of the run raised an error. The run is recorded as stopped with `code`, and can be retried."""
+
+    def __init__(self, run_id: str, code: str):
+        super().__init__(f"{code} (run {run_id})")
+        self.run_id, self.code = run_id, code
+
+
+def _stop_code(e: Exception) -> str:
+    """A short code for an error raised by a step: never its message, which may name more than ids."""
+    if isinstance(e, NodeError):
+        return e.code
+    if isinstance(e, psycopg.errors.InsufficientPrivilege):
+        return "forbidden"
+    if isinstance(e, psycopg.errors.CheckViolation):
+        return "refused"
+    return "step_failed"
+
+
 @dataclass
 class RunView:
     run_id: str
@@ -57,6 +77,7 @@ class RunView:
     draft_id: str | None = None
     verify_result: str | None = None
     case_id: str | None = None
+    stop_code: str | None = None
 
 
 class Service:
@@ -78,7 +99,9 @@ class Service:
 
     def _run(self, user_id: str, run_id: str) -> dict[str, Any]:
         with self.db.as_user(user_id) as conn:
-            row = conn.execute("SELECT id, thread_id, workflow, status, case_id FROM app.runs WHERE id = %s", (run_id,))
+            row = conn.execute(
+                "SELECT id, thread_id, workflow, status, stop_code, case_id FROM app.runs WHERE id = %s", (run_id,)
+            )
             run = row.fetchone()
         if run is None:
             raise NotFound(run_id)
@@ -93,10 +116,25 @@ class Service:
     def _snapshot(self, run: dict[str, Any]) -> Any:
         return self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}})
 
+    def _set_status(self, user_id: str, run_id: str, status: str, stop_code: str | None = None) -> None:
+        with self.db.as_user(user_id) as conn:
+            conn.execute(
+                """UPDATE app.runs SET status = %s, stop_code = %s
+                   WHERE id = %s AND (status, stop_code) IS DISTINCT FROM (%s, %s)""",
+                (status, stop_code, run_id, status, stop_code),
+            )
+
     def _invoke(self, user_id: str, run: dict[str, Any], payload: Any) -> RunView:
         graph = self.graphs[run["workflow"]]
         config: RunnableConfig = {"configurable": {"thread_id": run["thread_id"]}}
-        graph.invoke(payload, config, context=self._ctx(user_id), durability="sync")
+        # Running while the segment runs; if the process ends mid-step, the run stays running and can be retried.
+        self._set_status(user_id, run["id"], "running")
+        try:
+            graph.invoke(payload, config, context=self._ctx(user_id), durability="sync")
+        except Exception as e:
+            code = _stop_code(e)
+            self._set_status(user_id, run["id"], "stopped", code)
+            raise RunStopped(str(run["id"]), code) from e
         snapshot = graph.get_state(config)
         values = snapshot.values
         waiting = None
@@ -112,8 +150,7 @@ class Service:
                     self._answer_outcome(user_id, values) if values.get("verify_result") == "ok" else "needs_human"
                 )
             status = "needs_human" if outcome == "needs_human" else "done"
-        with self.db.as_user(user_id) as conn:
-            conn.execute("UPDATE app.runs SET status = %s WHERE id = %s AND status <> %s", (status, run["id"], status))
+        self._set_status(user_id, run["id"], status)
         return RunView(
             str(run["id"]),
             status,
@@ -191,15 +228,23 @@ class Service:
         run = self._run(user_id, run_id)
         snapshot = self._snapshot(run)
         v = snapshot.values
-        view = RunView(
-            str(run["id"]), run["status"], v.get("outcome"), _waiting_for(snapshot), None, None, v.get("verify_result")
-        )
+        waiting_for = _waiting_for(snapshot)
+        # A run is waiting only while it is paused for a person; a run recorded as waiting that is not paused
+        # stopped between its pause and its next one.
+        status = "stopped" if run["status"] == "waiting" and waiting_for is None else run["status"]
+        view = RunView(str(run["id"]), status, v.get("outcome"), waiting_for, None, None, v.get("verify_result"))
         view.case_id = str(run["case_id"]) if run["case_id"] else None
+        view.stop_code = run["stop_code"]
         return view
 
     def recover(self, user_id: str, run_id: str) -> RunView:
-        """Continue a run that stopped on an error or crash, from its last checkpoint, as `user_id`."""
-        return self._invoke(user_id, self._run(user_id, run_id), None)
+        """Retry a run's current step from its last checkpoint, as `user_id`: a run that stopped on an error, or
+        whose process ended mid-step. Steps with effects find their stored rows, so nothing is written twice."""
+        run = self._run(user_id, run_id)
+        snapshot = self._snapshot(run)
+        if run["status"] not in ("running", "waiting", "stopped") or _waiting_for(snapshot) or not snapshot.next:
+            raise WrongState(str(run["id"]))
+        return self._invoke(user_id, run, None)
 
     # ---- policy questions -----------------------------------------------------------------------------------
 

@@ -1,10 +1,11 @@
 /** Response shapes of the agent service (services/agent/src/casewarden/api.py). */
 export type RunView = {
   run_id: string;
-  status: "running" | "waiting" | "needs_human" | "done" | "failed";
+  status: "running" | "waiting" | "stopped" | "needs_human" | "done" | "failed";
   outcome: "answered" | "abstained" | "queued" | "needs_human" | null;
   waiting_for: "confirm_facts" | "approve" | null;
   verify_result: string | null;
+  stop_code: string | null;
 };
 
 export type Answer = {
