@@ -191,7 +191,7 @@ def test_a_change_while_drafting_makes_the_node_redraft_from_the_new_facts(fresh
 
 
 def test_control_copying_the_facts_records_ones_the_body_never_used(fresh, db, users, admin):
-    """The old behaviour: the trigger copies the current facts. The body says 06-30 and the snapshot 07-02."""
+    """Control: a trigger that copies the current facts at insert. The body says 06-30 and the snapshot 07-02."""
     original = admin.execute("SELECT pg_get_functiondef('app.check_draft'::regproc) AS d").fetchone()["d"]
     admin.execute(
         """CREATE OR REPLACE FUNCTION app.check_draft() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER

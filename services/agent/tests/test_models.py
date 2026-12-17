@@ -265,7 +265,7 @@ def test_quotes_typographic_quotes_and_backslashes_in_an_answer_parse_intact():
 @pytest.mark.parametrize(
     "raw",
     [
-        # What the local model produced: an unescaped quotation mark closed `answer`, then the object closed.
+        # An unescaped quotation mark ends `answer`, then the object closes.
         '{"abstain": false, "answer": "The overdraft fee is $35 per item (c2: "\n\n    \t\t}',
         # Cut off mid-string.
         '{"abstain": false, "answer": "The overdraft fee is $35',
