@@ -65,6 +65,18 @@ class Oracle:
 
         return all(self.w["cleared"][d] and fits(d) for d in docs)
 
+    def in_force(self, docs):
+        """Every policy quoted is the version in force on the facts date (FACTS_DATE)."""
+
+        def ok(d):
+            doc = self.docs[d]
+            until = doc.get("valid_to")
+            return doc["kind"] != "policy" or (
+                str(doc["valid_from"]) <= FACTS_DATE and (until is None or FACTS_DATE < str(until))
+            )
+
+        return all(ok(d) for d in docs)
+
     def manager(self, u):
         return "managers" in self.groups(u)
 
@@ -73,7 +85,13 @@ class Oracle:
 
     def may_draft(self, u, purpose):
         s = self.w["sources"]
-        return purpose == "customer_letter" and self.reads_case(u) and self.reads_docs(u, s) and self.cleared(s)
+        return (
+            purpose == "customer_letter"
+            and self.reads_case(u)
+            and self.reads_docs(u, s)
+            and self.cleared(s)
+            and self.in_force(s)
+        )
 
     def may_approve(self, u):
         return self.sees_draft(u) and u != self.w["author"] and self.manager(u)
@@ -104,6 +122,7 @@ def as_admin(admin, sql, params):
     return admin.execute(sql, params)
 
 
+FACTS_DATE = "2026-01-01"
 DRAFT = """INSERT INTO app.drafts (id, run_id, case_id, version, body, claims, author_id, source_document_ids,
                 facts_type, facts_event_date, facts_version)
            VALUES (%s, %s, %s, %s, 'letter', '[]', %s, %s,
@@ -127,7 +146,9 @@ def test_writes_match_the_oracle(admin, ids, users, seeded):
         uid = users[w["user"]]
         with admin.transaction(force_rollback=True):
             apply(admin, w, ids, users)
-            admin.execute("UPDATE app.complaints SET confirmed_type = 'other', confirmed_event_date = '2026-01-01'")
+            admin.execute(
+                "UPDATE app.complaints SET confirmed_type = 'other', confirmed_event_date = %s", (FACTS_DATE,)
+            )
             run = as_admin(
                 admin,
                 """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
@@ -141,9 +162,13 @@ def test_writes_match_the_oracle(admin, ids, users, seeded):
             assert wrote == o.may_draft(w["user"], w["purpose"]), "draft"
             seen[("draft", wrote)] += 1
 
-            # 2. The author's draft exists (written as admin); the drawn user tries to approve it.
+            # 2. The author's draft exists (written as admin, bypassing the draft checks tested in step 1); the
+            #    drawn user tries to approve it.
             draft = _id()
+            admin.execute("RESET ROLE")
+            admin.execute("ALTER TABLE app.drafts DISABLE TRIGGER drafts_check")
             as_admin(admin, DRAFT, (draft, run, w["case"], 10, users[w["author"]], w["sources"]))
+            admin.execute("ALTER TABLE app.drafts ENABLE TRIGGER drafts_check")
             sha = as_admin(admin, "SELECT sha256 FROM app.drafts WHERE id = %s", (draft,)).fetchone()["sha256"]
             approved = attempt(
                 admin,

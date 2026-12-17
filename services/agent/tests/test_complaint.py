@@ -249,3 +249,26 @@ def test_a_letter_quotes_each_passage_once_and_never_a_bare_title(service, users
         line for line in service.draft_text(users["sam"], view.run_id)["body"].splitlines() if line.startswith("- ")
     ]
     assert len(bullets) == len(set(bullets)) and all(len(b.split()) >= 6 for b in bullets)
+
+
+def test_facts_changed_while_drafting_redraft_quotes_the_policy_for_the_new_date(db, fresh, users, maria_case, admin):
+    """The facts move from 12 September to 30 June while the letter is being written. The redraft retrieves
+    again, so it quotes the policy in force on 30 June, never the one retrieved for the old date."""
+    fired = []
+
+    def fault(p):
+        if p == "model_cited:rendered" and not fired:
+            fired.append(p)
+            with db.as_user(users["sam"]) as conn:
+                conn.execute(
+                    "UPDATE app.complaints SET confirmed_event_date = '2026-06-30' WHERE case_id = %s", (maria_case,)
+                )
+
+    service = make_service(db, fault)
+    view = to_approval(service, users, maria_case)
+    assert fired and (view.status, view.waiting_for) == ("waiting", "approve")
+    body = service.draft_text(users["sam"], view.run_id)["body"]
+    assert "on 30 June 2026" in body
+    assert "up to $1,000 per incident" in body and "$2,500" not in body
+    view = service.decide(users["priya"], view.run_id, "approve")
+    assert view.outcome == "queued"
