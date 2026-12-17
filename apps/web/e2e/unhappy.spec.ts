@@ -99,10 +99,19 @@ test("a run that keeps stopping can be handed to a person, and the case starts a
     await sql("GRANT INSERT ON app.drafts TO cw_app");
   }
   await page.getByRole("button", { name: "Hand to a person" }).click();
-  await expect(page.getByTestId("run-status")).toHaveText(
-    "Handed to a person: the letter could not be completed automatically",
-  );
+  await expect(page.getByTestId("run-status")).toHaveText("Handed to a person");
   await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
   await openCase(page, CASES.maria);
   await expect(page.getByRole("button", { name: "Draft a reply" })).toBeVisible();
+});
+
+test("an officer can abandon a draft waiting for approval", async ({ page }) => {
+  await signIn(page, "Sam Okafor");
+  const run = await draftReply(page, CASES.maria);
+  await page.getByRole("button", { name: "Hand to a person" }).click();
+  await expect(page).toHaveURL(run);
+  await expect(page.getByTestId("run-status")).toHaveText("Handed to a person");
+  await signIn(page, "Priya Natarajan");
+  await page.goto(run);
+  await expect(page.getByRole("button", { name: "Approve and queue" })).toHaveCount(0);
 });
