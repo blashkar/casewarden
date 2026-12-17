@@ -12,7 +12,22 @@ export class AgentError extends Error {
   }
 }
 
-/** Calls the agent service as `userId`, with a token minted for this one call. Runs on the server only. */
+/** How long one request may spend running a step of a run, in seconds: the agent service starts no model call that
+ * could end later (docs/adr/0009-time-budgets.md). Read from CW_STEP_BUDGET_SECONDS, as the service reads it;
+ * the default matches the service's, and services/agent/tests/test_guards.py fails if they drift. */
+export const STEP_BUDGET_SECONDS = 300;
+/** Retrieval, the database and the network, on top of the model calls the step budget bounds. */
+export const MARGIN_SECONDS = 60;
+
+/** How long to wait for the agent service: the step budget plus the margin, so a step that is still within its
+ * budget is never abandoned. */
+export function agentTimeoutMs(stepBudgetSeconds: number): number {
+  return (stepBudgetSeconds + MARGIN_SECONDS) * 1000;
+}
+
+/** Calls the agent service as `userId`, with a token minted for this one call. Runs on the server only. If the
+ * wait runs out, the step may still be running on the service: that is reported as `still_working`, never as a
+ * refusal. */
 export async function agent<T>(userId: string, path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const token = await mintAgentToken(userId, setting("CW_TOKEN_SECRET"));
   let res: Response;
@@ -22,9 +37,12 @@ export async function agent<T>(userId: string, path: string, init?: { method?: s
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: init?.body === undefined ? undefined : JSON.stringify(init.body),
       cache: "no-store",
-      signal: AbortSignal.timeout(130_000),
+      signal: AbortSignal.timeout(
+        agentTimeoutMs(Number(setting("CW_STEP_BUDGET_SECONDS", String(STEP_BUDGET_SECONDS)))),
+      ),
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.name === "TimeoutError") throw new AgentError(504, "still_working");
     throw new AgentError(503, "unavailable");
   }
   if (!res.ok) {

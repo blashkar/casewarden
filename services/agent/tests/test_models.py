@@ -287,3 +287,15 @@ def test_the_answer_schema_requires_claims_so_the_model_cannot_close_the_object_
         assert "claims" in prompt.schema().model_json_schema()["required"]
     assert "claims" in LetterPlan.model_json_schema()["required"]
     assert "claims" in submit_answer.model_json_schema()["required"]
+
+
+def test_a_call_that_could_not_end_before_the_deadline_is_not_started():
+    import time
+
+    calls = []
+    late = ModelCall("m", deadline=time.monotonic() + 5, call_timeout=10)
+    with pytest.raises(ModelError) as e:
+        late("answer", lambda: calls.append(1))
+    assert e.value.kind == "out_of_time" and calls == []
+    in_time = ModelCall("m", deadline=time.monotonic() + 60, call_timeout=10)
+    assert in_time("answer", lambda: "ok") == "ok"

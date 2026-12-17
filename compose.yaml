@@ -45,6 +45,7 @@ services:
         CW_EMBEDDER: ${CW_EMBEDDER:-hash}
         CW_OLLAMA_MODEL: ${CW_OLLAMA_MODEL:-}
         CW_OLLAMA_URL: ${CW_OLLAMA_URL_FROM_CONTAINER:-http://host.docker.internal:11434}
+        CW_STEP_BUDGET_SECONDS: ${CW_STEP_BUDGET_SECONDS:-300}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
       CW_OWNER_PASSWORD: ${CW_OWNER_PASSWORD:?set it in .env}
       CW_APP_PASSWORD: ${CW_APP_PASSWORD:?set it in .env}
@@ -89,6 +90,7 @@ services:
       CW_WEB_SESSION_SECRET: ${CW_WEB_SESSION_SECRET:?set it in .env}
       CW_DEMO_LOGIN: ${CW_DEMO_LOGIN:-0}
       CW_AGENT_URL: http://api:8100
+      CW_STEP_BUDGET_SECONDS: ${CW_STEP_BUDGET_SECONDS:-300}
       # Demo login in a production build needs this as well as CW_DEMO_LOGIN=1; this stack is local only.
       CW_LOCAL_DEMO: "1"
       # Plain http on loopback: the session cookie cannot be Secure here. Never set this in a deployment.

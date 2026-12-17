@@ -322,6 +322,7 @@ def build_service() -> Service:
         make_model(s.model, s.ollama_url, s.ollama_model),
         embedder,
         postgres_checkpointer(s.dsn("cw_checkpoint")),
+        step_budget=s.step_budget,
     )
 
 

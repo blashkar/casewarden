@@ -115,6 +115,8 @@ AGENT_TOOLS = [search, submit_answer]
 
 class Model(Protocol):
     name: str
+    # The longest one call may take, in seconds; a step does not start a call it could not finish in time.
+    call_timeout: float
 
     def answer(self, question: str, context: ContextItems) -> Answer: ...
     def extract_facts(self, complaint: str) -> ComplaintFacts: ...
@@ -226,8 +228,14 @@ TRANSPORT: tuple[type[Exception], ...] = (
 
 @dataclass
 class ModelCall:
+    """One model operation, retried once on malformed output or a transport failure, inside a span. With a
+    `deadline` (a time.monotonic() value), an attempt starts only if a call of `call_timeout` seconds would end
+    before it; otherwise the operation fails as `out_of_time`, like any other model failure."""
+
     model_name: str
     retries: int = 1
+    deadline: float | None = None
+    call_timeout: float = 0.0
 
     def __call__(self, operation: str, fn: Callable[[], T]) -> T:
         with tracer.start_as_current_span(
@@ -238,6 +246,9 @@ class ModelCall:
             start = time.monotonic()
             last = "error"
             for attempt in range(self.retries + 1):
+                if self.deadline is not None and time.monotonic() + self.call_timeout > self.deadline:
+                    last = "out_of_time"
+                    break
                 try:
                     result = fn()
                 except MALFORMED as e:
@@ -299,6 +310,7 @@ def _best_sentence(question: str, items: list[dict[str, str]]) -> tuple[int, str
 
 class FakeModel:
     name = "fake-extractive-v1"
+    call_timeout = 0.0
 
     def __init__(self, min_overlap: int = 2):
         self.min_overlap = min_overlap
@@ -356,9 +368,12 @@ class FakeModel:
 
 
 class LangChainModel:
-    def __init__(self, chat: BaseChatModel, name: str, answer_prompt: str = DEFAULT_ANSWER_PROMPT):
+    def __init__(
+        self, chat: BaseChatModel, name: str, answer_prompt: str = DEFAULT_ANSWER_PROMPT, call_timeout: float = 120.0
+    ):
         self.chat = chat
         self.name = name
+        self.call_timeout = call_timeout
         self.answer_prompt = ANSWER_PROMPTS[answer_prompt]
 
     def _structured(self, schema: type[BaseModel], system: str, user: dict[str, Any]) -> Any:
@@ -408,5 +423,5 @@ def make_model(
         chat = ChatOllama(
             model=ollama_model, base_url=ollama_url, temperature=0, reasoning=False, client_kwargs={"timeout": timeout}
         )
-        return LangChainModel(chat, f"ollama:{ollama_model}", answer_prompt)
+        return LangChainModel(chat, f"ollama:{ollama_model}", answer_prompt, timeout)
     raise ValueError(f"unknown model {spec!r}; use fake or ollama")

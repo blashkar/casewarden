@@ -272,3 +272,33 @@ def test_facts_changed_while_drafting_redraft_quotes_the_policy_for_the_new_date
     assert "up to $1,000 per incident" in body and "$2,500" not in body
     view = service.decide(users["priya"], view.run_id, "approve")
     assert view.outcome == "queued"
+
+
+class SlowModel(FakeModel):
+    """Calls that may each take up to two minutes, counted."""
+
+    call_timeout = 120.0
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def extract_facts(self, complaint):
+        self.calls += 1
+        return super().extract_facts(complaint)
+
+    def plan_letter(self, facts, context):
+        self.calls += 1
+        return super().plan_letter(facts, context)
+
+
+def test_a_step_starts_no_model_call_it_could_not_finish_within_its_budget(db, fresh, users, maria_case, admin):
+    """With a step budget shorter than one model call, the step makes no call: the facts go unproposed, the officer
+    confirms them anyway, and the letter is handed to a person, all within the request."""
+    model = SlowModel()
+    service = Service(db, model, HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")), step_budget=60)
+    view = service.start_complaint(users["sam"], maria_case)
+    assert service.proposed_facts(users["sam"], view.run_id) == {"complaint_type": None, "event_date": None}
+    view = service.confirm_facts(users["sam"], view.run_id, "transfer_scam", date(2026, 9, 12))
+    assert (view.outcome, view.verify_result, model.calls) == ("needs_human", "model_failed", 0)
+    assert count(admin, "drafts", view.run_id) == 0

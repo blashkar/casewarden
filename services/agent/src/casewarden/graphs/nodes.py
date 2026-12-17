@@ -68,6 +68,8 @@ class Ctx:
     embedder: Embedder
     # Tests inject crashes here: called with "<node type>:before" and "<node type>:after" (after its write).
     fault: Callable[[str], None] | None = None
+    # When this segment must be done by (a time.monotonic() value): no model call starts that could end later.
+    deadline: float | None = None
 
 
 def _fault(runtime: Runtime[Ctx], point: str) -> None:
@@ -91,7 +93,8 @@ def _conn(runtime: Runtime[Ctx], purpose: Purpose = "internal"):
 
 
 def _call(runtime: Runtime[Ctx]) -> ModelCall:
-    return ModelCall(runtime.context.model.name)
+    ctx = runtime.context
+    return ModelCall(ctx.model.name, deadline=ctx.deadline, call_timeout=ctx.model.call_timeout)
 
 
 def _map_claims(claims: list[Claim], context: ContextItems) -> list[dict[str, Any]]:

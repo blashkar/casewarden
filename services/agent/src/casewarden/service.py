@@ -7,6 +7,7 @@ caller. The user who resumes a run is the user its next segment acts as (I5).
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 from opentelemetry import trace
 
+from .config import STEP_BUDGET_SECONDS
 from .db import Database
 from .embed import Embedder
 from .graphs.compiler import compile_workflow, load
@@ -109,14 +111,24 @@ class Service:
         embedder: Embedder,
         checkpointer: BaseCheckpointSaver,
         fault: Callable[[str], None] | None = None,
+        step_budget: float = STEP_BUDGET_SECONDS,
     ):
         self.db, self.model, self.embedder, self.fault = db, model, embedder, fault
+        self.step_budget = step_budget
         self.graphs: dict[str, Any] = {
             w: compile_workflow(load(w)).compile(checkpointer=checkpointer) for w in WORKFLOWS
         }
 
     def _ctx(self, user_id: str) -> Ctx:
-        return Ctx(user_id=str(user_id), db=self.db, model=self.model, embedder=self.embedder, fault=self.fault)
+        """The context for one segment, whose model calls must all end within the step budget from now."""
+        return Ctx(
+            user_id=str(user_id),
+            db=self.db,
+            model=self.model,
+            embedder=self.embedder,
+            fault=self.fault,
+            deadline=time.monotonic() + self.step_budget,
+        )
 
     def _run(self, user_id: str, run_id: str) -> dict[str, Any]:
         with self.db.as_user(user_id) as conn:

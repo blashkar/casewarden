@@ -28,6 +28,7 @@ export function AskForm() {
         <button disabled={pending}>{pending ? "Asking…" : "Ask"}</button>
       </form>
       {state.error && <p className="bad">Refused: {state.error}</p>}
+      {state.note && <p>{state.note}</p>}
       {state.view && !state.answer && (
         <p className="muted">No verified answer ({state.view.outcome}); a person needs to look at this.</p>
       )}
