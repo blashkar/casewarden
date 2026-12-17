@@ -16,6 +16,10 @@ from psycopg_pool import ConnectionPool
 Purpose = Literal["internal", "customer_letter"]
 
 
+def _release_locks(conn: psycopg.Connection[DictRow]) -> None:
+    conn.execute("SELECT pg_advisory_unlock_all()")
+
+
 def _reset(conn: psycopg.Connection[DictRow]) -> None:
     """Runs whenever a connection goes back to the pool. as_user only sets the identity for one transaction,
     but if any code ever sets it for the session, this clears it before the next borrower."""
@@ -34,9 +38,34 @@ class Database:
             kwargs={"row_factory": dict_row, "autocommit": False},
             reset=_reset,
         )
+        # Run locks hold a connection for a whole segment, so they have their own pool and cannot starve the one
+        # the segment's queries use.
+        self.locks: ConnectionPool[psycopg.Connection[DictRow]] = ConnectionPool(
+            dsn,
+            min_size=0,
+            max_size=max_size,
+            open=True,
+            kwargs={"row_factory": dict_row, "autocommit": True},
+            reset=_release_locks,
+        )
 
     def close(self) -> None:
+        self.locks.close()
         self.pool.close()
+
+    @contextmanager
+    def run_lock(self, run_id: UUID | str) -> Iterator[bool]:
+        """Try to take the lock on one run for the length of the block; yields whether it was taken. A session
+        lock, so it is released when the block ends, or with the connection if the process dies."""
+        key = int.from_bytes(UUID(str(run_id)).bytes[:8], "big", signed=True)
+        with self.locks.connection() as conn:
+            row = conn.execute("SELECT pg_try_advisory_lock(%s) AS taken", (key,)).fetchone()
+            taken = bool(row and row["taken"])
+            try:
+                yield taken
+            finally:
+                if taken:
+                    conn.execute("SELECT pg_advisory_unlock(%s)", (key,))
 
     def embed_models(self) -> set[str]:
         """The embedding models the stored chunk vectors were made with (names only; no user needed)."""

@@ -65,7 +65,8 @@ export default async function Run({
         <p data-testid="run-status">{status}</p>
         {run.case_id && <a href={`/cases/${run.case_id}`}>Open the case</a>}
       </section>
-      {refused && <section className="bad">Refused by the database: {refused}</section>}
+      {refused === "run_busy" && <section>This run is still working; refresh in a moment.</section>}
+      {refused && refused !== "run_busy" && <section className="bad">Refused by the database: {refused}</section>}
       {retryable && (
         <section>
           <h2>Retry the run</h2>

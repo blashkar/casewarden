@@ -7,7 +7,8 @@ caller. The user who resumes a run is the user its next segment acts as (I5).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
@@ -46,6 +47,10 @@ class NotFound(Exception):
 
 class WrongState(Exception):
     pass
+
+
+class RunBusy(Exception):
+    """Another request is running a step of this run; only one at a time."""
 
 
 class RunStopped(Exception):
@@ -109,9 +114,19 @@ class Service:
 
     def _expect_pause(self, run: dict[str, Any], kind: Literal["confirm_facts", "approve"]) -> None:
         """Refuse an action meant for another pause before anything is written: facts posted while a draft waits
-        for approval would otherwise change the confirmed facts and then fail inside the approval step."""
-        if run["status"] != "waiting" or _waiting_for(self._snapshot(run)) != kind:
+        for approval would otherwise change the confirmed facts and then fail inside the approval step. The
+        checkpoint, not the status column, says where the run is paused."""
+        if _waiting_for(self._snapshot(run)) != kind:
             raise WrongState(str(run["id"]))
+
+    @contextmanager
+    def _one_segment(self, run_id: str) -> Iterator[None]:
+        """Only one request moves a run at a time: from its checks, through what it writes, to the end of the
+        segment it runs. Another request for the same run meanwhile gets RunBusy."""
+        with self.db.run_lock(run_id) as taken:
+            if not taken:
+                raise RunBusy(str(run_id))
+            yield
 
     def _snapshot(self, run: dict[str, Any]) -> Any:
         return self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}})
@@ -132,9 +147,11 @@ class Service:
         try:
             graph.invoke(payload, config, context=self._ctx(user_id), durability="sync")
         except Exception as e:
-            code = _stop_code(e)
-            self._set_status(user_id, run["id"], "stopped", code)
-            raise RunStopped(str(run["id"]), code) from e
+            # A run paused for a person is waiting, whatever happened in the segment: never record it stopped.
+            if _waiting_for(graph.get_state(config)) is None:
+                code = _stop_code(e)
+                self._set_status(user_id, run["id"], "stopped", code)
+                raise RunStopped(str(run["id"]), code) from e
         snapshot = graph.get_state(config)
         values = snapshot.values
         waiting = None
@@ -229,22 +246,28 @@ class Service:
         snapshot = self._snapshot(run)
         v = snapshot.values
         waiting_for = _waiting_for(snapshot)
-        # A run is waiting only while it is paused for a person; a run recorded as waiting that is not paused
-        # stopped between its pause and its next one.
-        status = "stopped" if run["status"] == "waiting" and waiting_for is None else run["status"]
+        # A run is waiting exactly while its checkpoint is paused for a person; a run recorded as waiting that is
+        # not paused stopped between its pause and its next one.
+        if waiting_for is not None:
+            status = "waiting"
+        elif run["status"] == "waiting":
+            status = "stopped"
+        else:
+            status = run["status"]
         view = RunView(str(run["id"]), status, v.get("outcome"), waiting_for, None, None, v.get("verify_result"))
         view.case_id = str(run["case_id"]) if run["case_id"] else None
-        view.stop_code = run["stop_code"]
+        view.stop_code = run["stop_code"] if status == "stopped" else None
         return view
 
     def recover(self, user_id: str, run_id: str) -> RunView:
         """Retry a run's current step from its last checkpoint, as `user_id`: a run that stopped on an error, or
         whose process ended mid-step. Steps with effects find their stored rows, so nothing is written twice."""
-        run = self._run(user_id, run_id)
-        snapshot = self._snapshot(run)
-        if run["status"] not in ("running", "waiting", "stopped") or _waiting_for(snapshot) or not snapshot.next:
-            raise WrongState(str(run["id"]))
-        return self._invoke(user_id, run, None)
+        run = self._run(user_id, run_id)  # first, so a run the caller may not see is never reported busy
+        with self._one_segment(run_id):
+            snapshot = self._snapshot(run)
+            if _waiting_for(snapshot) or not snapshot.next:  # paused for a person, or finished
+                raise WrongState(str(run["id"]))
+            return self._invoke(user_id, run, None)
 
     # ---- policy questions -----------------------------------------------------------------------------------
 
@@ -263,7 +286,8 @@ class Service:
                 (question_id, run_id, user_id, question, as_of),
             )
         run = self._run(user_id, run_id)
-        return self._invoke(user_id, run, {"run_id": run_id, "question_id": question_id, "attempt": 0})
+        with self._one_segment(run_id):
+            return self._invoke(user_id, run, {"run_id": run_id, "question_id": question_id, "attempt": 0})
 
     def answer_text(self, user_id: str, answer_id: str) -> dict[str, Any] | None:
         with self.db.as_user(user_id) as conn:
@@ -282,7 +306,8 @@ class Service:
                 (run_id, case_id, user_id, str(uuid4()), user_id),
             )
         run = self._run(user_id, run_id)
-        return self._invoke(user_id, run, {"run_id": run_id, "case_id": str(case_id), "attempt": 0})
+        with self._one_segment(run_id):
+            return self._invoke(user_id, run, {"run_id": run_id, "case_id": str(case_id), "attempt": 0})
 
     def proposed_facts(self, user_id: str, run_id: str) -> dict[str, Any]:
         run = self._run(user_id, run_id)
@@ -291,33 +316,35 @@ class Service:
 
     def confirm_facts(self, user_id: str, run_id: str, complaint_type: str, event_date: date) -> RunView:
         run = self._run(user_id, run_id)
-        self._expect_pause(run, "confirm_facts")
-        with self.db.as_user(user_id) as conn:
-            n = conn.execute(
-                "UPDATE app.complaints SET confirmed_type = %s, confirmed_event_date = %s WHERE case_id = %s",
-                (complaint_type, event_date, run["case_id"]),
-            ).rowcount
-        if n != 1:
-            raise NotFound(run_id)
-        return self._invoke(user_id, run, Command(resume={"kind": "confirm_facts"}))
+        with self._one_segment(run_id):
+            self._expect_pause(run, "confirm_facts")
+            with self.db.as_user(user_id) as conn:
+                n = conn.execute(
+                    "UPDATE app.complaints SET confirmed_type = %s, confirmed_event_date = %s WHERE case_id = %s",
+                    (complaint_type, event_date, run["case_id"]),
+                ).rowcount
+            if n != 1:
+                raise NotFound(run_id)
+            return self._invoke(user_id, run, Command(resume={"kind": "confirm_facts"}))
 
     def decide(self, user_id: str, run_id: str, decision: Literal["approve", "reject"]) -> RunView:
         """Records the decision as the approver (the database checks role, author, hash and access), then
         resumes the run as them."""
         run = self._run(user_id, run_id)
-        self._expect_pause(run, "approve")
-        with self.db.as_user(user_id) as conn:
-            draft = conn.execute(
-                "SELECT id, sha256 FROM app.drafts WHERE run_id = %s ORDER BY version DESC LIMIT 1", (run_id,)
-            ).fetchone()
-            if draft is None:
-                raise NotFound(run_id)
-            conn.execute(
-                """INSERT INTO app.approvals (id, draft_id, case_id, sha256, approver_id, decision)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
-                (str(uuid4()), draft["id"], run["case_id"], draft["sha256"], user_id, decision),
-            )
-        return self._invoke(user_id, run, Command(resume={"kind": "approve"}))
+        with self._one_segment(run_id):
+            self._expect_pause(run, "approve")
+            with self.db.as_user(user_id) as conn:
+                draft = conn.execute(
+                    "SELECT id, sha256 FROM app.drafts WHERE run_id = %s ORDER BY version DESC LIMIT 1", (run_id,)
+                ).fetchone()
+                if draft is None:
+                    raise NotFound(run_id)
+                conn.execute(
+                    """INSERT INTO app.approvals (id, draft_id, case_id, sha256, approver_id, decision)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                    (str(uuid4()), draft["id"], run["case_id"], draft["sha256"], user_id, decision),
+                )
+            return self._invoke(user_id, run, Command(resume={"kind": "approve"}))
 
     def draft_text(self, user_id: str, run_id: str) -> dict[str, Any] | None:
         self._run(user_id, run_id)

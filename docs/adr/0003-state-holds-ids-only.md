@@ -24,8 +24,11 @@ not remove text already saved, and the checkpointer's tables would need the same
 - Node errors carry codes and ids; their text may be stored as a pending write. A step that raises an error
   leaves the run `stopped` with a short code (`runs.stop_code`), never the error's message. A run is `running`
   while a segment runs, so one whose process ended mid-step stays `running`. Either can be retried from its last
-  checkpoint (`POST /runs/{id}/retry`), as the user who retries; steps with effects find their stored rows. A run
-  is reported as `waiting` only while it is paused for a person.
+  checkpoint (`POST /runs/{id}/retry`), as the user who retries; steps with effects find their stored rows. The
+  checkpoint, not the status column, says whether a run is paused: a run is `waiting` exactly while it is.
+- One request moves a run at a time, from its checks through its writes to the end of the segment, under a
+  Postgres session lock on the run; another request meanwhile gets `409 run_busy`. A process that dies releases
+  the lock with its connection, so a retry of a run left `running` finds it free.
 - The agent's tool-calling loop runs inside one node, so tool results (document text) live only in that loop's
   memory.
 

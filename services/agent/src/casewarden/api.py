@@ -27,7 +27,7 @@ from .config import REPO, settings
 from .db import Database
 from .embed import check_embedder, make_embedder
 from .models import make_model
-from .service import NotFound, RunStopped, RunView, Service, WrongState
+from .service import NotFound, RunBusy, RunStopped, RunView, Service, WrongState
 
 AUDIENCE = "agent"
 # Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
@@ -146,6 +146,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.exception_handler(WrongState)
     def wrong_state(_: Request, __: WrongState) -> JSONResponse:
         return JSONResponse({"detail": "wrong_state"}, 409)
+
+    @app.exception_handler(RunBusy)
+    def busy(_: Request, __: RunBusy) -> JSONResponse:
+        return JSONResponse({"detail": "run_busy"}, 409)
 
     @app.exception_handler(RunStopped)
     def stopped(_: Request, e: RunStopped) -> JSONResponse:

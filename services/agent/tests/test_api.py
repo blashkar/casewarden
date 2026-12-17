@@ -16,7 +16,7 @@ from casewarden.checkpoints import postgres_checkpointer
 from casewarden.config import settings
 from casewarden.embed import HashEmbedder
 from casewarden.models import FakeModel
-from casewarden.service import RunStopped, Service
+from casewarden.service import NotFound, RunBusy, RunStopped, Service
 
 pytestmark = pytest.mark.db
 SECRET = "test-secret-" + "x" * 40
@@ -361,3 +361,53 @@ def test_case_notes_read_as_written_and_still_carry_the_marker_for_leak_tests(cl
     assert not notes["text"].startswith(notes["title"]) and f"{notes['title']}. " not in notes["text"]
     canary = next(d["canary"] for d in fresh["documents"] if d["id"] == notes["id"])
     assert canary in notes["text"]  # the web app hides it; the API keeps it so leak tests can see it
+
+
+def test_one_step_of_a_run_runs_at_a_time(db, fresh, users, admin):
+    """A retry, or a second click, while a step is running gets run_busy; the step finishes as if alone. A user
+    who may not see the run is told it does not exist, never that it is busy."""
+    seen = []
+
+    def meanwhile(point):
+        if point == "model_cited:rendered" and not seen:
+            run_id = str(admin.execute("SELECT id FROM app.runs ORDER BY created_at DESC LIMIT 1").fetchone()["id"])
+            for who, expected in (("sam", RunBusy), ("olu", NotFound)):
+                with pytest.raises(expected):
+                    service.recover(users[who], run_id)
+            seen.append(point)
+
+    service = service_with(db, meanwhile)
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    view = service.start_complaint(users["sam"], maria["id"])
+    view = service.confirm_facts(users["sam"], view.run_id, "transfer_scam", date(2026, 9, 12))
+    assert seen and (view.status, view.waiting_for) == ("waiting", "approve")
+    assert service.decide(users["priya"], view.run_id, "approve").outcome == "queued"
+    n = admin.execute("SELECT count(*) FROM app.drafts WHERE run_id = %s", (view.run_id,)).fetchone()["count"]
+    assert n == 1
+
+
+def test_a_busy_run_is_a_coded_conflict(users):
+    class Busy:
+        model = FakeModel()
+
+        def recover(self, *_: object) -> None:
+            raise RunBusy("run-1")
+
+    r = TestClient(create_app(Busy(), SECRET)).post(  # type: ignore[arg-type]
+        "/runs/00000000-0000-0000-0000-000000000001/retry", headers=auth(users["sam"])
+    )
+    assert r.status_code == 409 and r.json() == {"detail": "run_busy"}
+
+
+def test_the_checkpoint_says_where_a_run_is_paused(client, fresh, users, admin):
+    """A run paused for approval is waiting and can be decided, whatever its status column says."""
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    client.post(f"/runs/{run_id}/facts", json=facts, headers=auth(users["sam"]))
+    admin.execute("UPDATE app.runs SET status = 'stopped', stop_code = 'step_failed' WHERE id = %s", (run_id,))
+    admin.commit()
+    status = client.get(f"/runs/{run_id}", headers=auth(users["sam"])).json()
+    assert (status["status"], status["waiting_for"], status["stop_code"]) == ("waiting", "approve", None)
+    done = client.post(f"/runs/{run_id}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
+    assert done.json()["outcome"] == "queued"
