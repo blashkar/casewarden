@@ -98,3 +98,41 @@ def test_a_forged_citation_is_retried_then_handed_to_a_person(db, seeded, users)
 def test_malformed_model_output_becomes_an_abstention(db, seeded, users):
     view, ans = ask(service_with(db, BrokenModel()), users, "sam", first_answerable(seeded), "policy_qa")
     assert view.outcome == "abstained" and ans["body"] == "model_failed:malformed:ValidationError"
+
+
+class Crash(BaseException):
+    """Not an Exception, so nothing in the nodes catches it, as with a killed process."""
+
+
+@pytest.mark.parametrize(
+    "workflow, point",
+    [
+        ("policy_qa", "retrieve:before"),
+        ("policy_qa", "model_answer:before"),
+        ("policy_qa", "model_answer:after"),
+        ("policy_qa", "verify_citations:before"),
+        ("policy_qa_agent", "agent_answer:before"),
+        ("policy_qa_agent", "agent_answer:after"),
+        ("policy_qa_agent", "verify_citations:before"),
+    ],
+)
+def test_a_crash_at_any_point_still_answers_once(db, seeded, users, admin, workflow, point):
+    """A process that ends at any step leaves the run to be retried; the retry answers from the stored answer
+    where there is one, so a question is answered once, and its citations verify."""
+    fired = []
+
+    def fault(p):
+        if p == point and not fired:
+            fired.append(p)
+            raise Crash(p)
+
+    service = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")), fault)
+    q = next(q for q in seeded["questions"] if q["policy_key"] == "transfer-scam-reimbursement")
+    with pytest.raises(Crash):
+        service.ask(users["priya"], q["question"], date.fromisoformat(q["as_of"]), workflow)
+    run_id = str(admin.execute("SELECT id FROM app.runs ORDER BY created_at DESC LIMIT 1").fetchone()["id"])
+    view = service.recover(users["priya"], run_id)
+    assert fired == [point]
+    assert (view.verify_result, view.outcome) == ("ok", "answered")
+    n = admin.execute("SELECT count(*) FROM app.answers WHERE run_id = %s", (run_id,)).fetchone()["count"]
+    assert n == 1

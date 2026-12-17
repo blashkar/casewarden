@@ -13,7 +13,9 @@ whoever writes the next workflow remembering it.
 `graphs/compiler.py` compiles a chain of nodes from a closed set of types into a LangGraph `StateGraph`. It refuses
 unknown types and fields, reserved names, duplicated or missing nodes, retries that point forward or at a
 non-model node, and any workflow where `enqueue_letter` is not last or is not preceded by `model_cited`, then
-`verify_citations`, then a human `approve`. Routing is fixed by node type: no model output chooses the next step.
+`verify_citations`, then a human `approve`. It also refuses a `model_cited` node without a `retrieve` node as of
+the confirmed date before it, since a draft whose facts changed goes back to that retrieval. Routing is fixed by
+node type: no model output chooses the next step.
 Three workflows ship: `complaint`, `policy_qa` and `policy_qa_agent`.
 
 ## Alternatives considered

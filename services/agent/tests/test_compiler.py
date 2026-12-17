@@ -44,6 +44,8 @@ def without(wf, node):
         (lambda w: w["nodes"]["approve"].update(skip_if="model says ok"), "unknown fields"),
         (lambda w: w["nodes"]["verify"].update(retry_to="enqueue"), "earlier node"),
         (lambda w: w["nodes"]["verify"].update(retry_to="retrieve"), "model node"),
+        (lambda w: without(w, "retrieve"), "model_cited needs a retrieve"),
+        (lambda w: w["nodes"]["retrieve"].update(as_of="question"), "model_cited needs a retrieve"),
         (lambda w: w["chain"].append("classify"), "twice"),
         (lambda w: w["chain"].remove("classify"), "exactly once"),
         (lambda w: w.update(goto="enqueue"), "exactly name, nodes and chain"),

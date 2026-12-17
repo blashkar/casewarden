@@ -109,11 +109,19 @@ export async function decide(form: FormData): Promise<void> {
 }
 
 export async function retryRun(form: FormData): Promise<void> {
+  await moveRun(form, "retry");
+}
+
+export async function handRunToPerson(form: FormData): Promise<void> {
+  await moveRun(form, "handoff");
+}
+
+async function moveRun(form: FormData, action: "retry" | "handoff"): Promise<void> {
   const user = await requireUser();
   const runId = uuidOrThrow(form.get("run_id"));
   let note = "";
   try {
-    await agent<RunView>(user, runPath(runId, "retry"), { method: "POST" });
+    await agent<RunView>(user, runPath(runId, action), { method: "POST" });
   } catch (e) {
     note = refusal(e);
   }

@@ -117,6 +117,7 @@ def _stored_context(claims: list[dict[str, Any]], readable: list[retrieval.Hit])
 def retrieve(purpose: Purpose, as_of: Literal["question", "confirmed_event_date"], k: int = 6) -> Node:
     def node(state: RunState, runtime: Runtime[Ctx]) -> dict[str, Any]:
         _fault(runtime, "retrieve:before")
+        result: dict[str, Any] = {}
         with _conn(runtime, purpose) as conn:
             if as_of == "question":
                 row = conn.execute("SELECT body, as_of FROM app.questions WHERE id = %s", (state["question_id"],))
@@ -135,13 +136,11 @@ def retrieve(purpose: Purpose, as_of: Literal["question", "confirmed_event_date"
                     raise NodeError("facts_not_confirmed", state["run_id"])
                 query = f"{c['confirmed_type'].replace('_', ' ')} policy. {c['body']}"
                 when = c["confirmed_event_date"]
-                facts_version = c["facts_version"]
+                result["facts_version"] = c["facts_version"]
             # Letters are scoped to their own case (ADR-0006); staff questions see whatever RLS allows.
             scope = state["case_id"] if as_of == "confirmed_event_date" else None
             hits = retrieval.search(conn, runtime.context.embedder, query, when, k=k, case_id=scope)
-        if as_of == "confirmed_event_date":
-            return {"chunk_ids": [h.chunk_id for h in hits], "facts_version": facts_version}
-        return {"chunk_ids": [h.chunk_id for h in hits]}
+        return result | {"chunk_ids": [h.chunk_id for h in hits]}
 
     return node
 
@@ -203,9 +202,15 @@ def agent_answer(max_steps: int = 6) -> Node:
     def node(state: RunState, runtime: Runtime[Ctx]) -> dict[str, Any]:
         attempt = state.get("attempt", 0) + 1
         ctx = runtime.context
+        _fault(runtime, "agent_answer:before")
         with _conn(runtime) as conn:
-            if done := _existing_answer(conn, state, attempt):
-                return {"answer_id": done, "attempt": attempt}
+            done = conn.execute(
+                "SELECT id, claims FROM app.answers WHERE run_id = %s AND attempt = %s", (state["run_id"], attempt)
+            ).fetchone()
+            if done:
+                # The chunks the loop saw lived only in its memory; the stored claims name the ones to verify.
+                chunk_ids = [c["chunk_id"] for c in done["claims"]]
+                return {"answer_id": str(done["id"]), "attempt": attempt, "chunk_ids": chunk_ids}
             q = conn.execute("SELECT body, as_of FROM app.questions WHERE id = %s", (state["question_id"],)).fetchone()
         seen: list[retrieval.Hit] = []
         messages: list[BaseMessage] = [SystemMessage(AGENT_SYSTEM.format(as_of=q["as_of"])), HumanMessage(q["body"])]
@@ -245,6 +250,7 @@ def agent_answer(max_steps: int = 6) -> Node:
         docs = sorted({h.document_id for h in seen if h.chunk_id in {c["chunk_id"] for c in claims}})
         with _conn(runtime) as conn:
             answer_id = _store_answer(conn, state, ctx.user_id, attempt, abstain, body, claims, docs)
+        _fault(runtime, "agent_answer:after")
         return {"answer_id": answer_id, "attempt": attempt, "chunk_ids": [h.chunk_id for h in seen]}
 
     return node

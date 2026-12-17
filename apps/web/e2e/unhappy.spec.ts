@@ -85,3 +85,24 @@ test("a step that fails stops the run, which can be retried from where it stoppe
   await expect(page.getByTestId("run-status")).toHaveText("Waiting for a manager's approval");
   await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
 });
+
+test("a run that keeps stopping can be handed to a person, and the case starts a new reply", async ({ page }) => {
+  await signIn(page, "Sam Okafor");
+  await closeOpenRuns(CASES.maria);
+  await openCase(page, CASES.maria);
+  await page.getByRole("button", { name: "Draft a reply" }).click();
+  await sql("REVOKE INSERT ON app.drafts FROM cw_app");
+  try {
+    await page.getByRole("button", { name: "Confirm and draft" }).click();
+    await expect(page.getByTestId("run-status")).toHaveText("Stopped: a step could not finish (forbidden)");
+  } finally {
+    await sql("GRANT INSERT ON app.drafts TO cw_app");
+  }
+  await page.getByRole("button", { name: "Hand to a person" }).click();
+  await expect(page.getByTestId("run-status")).toHaveText(
+    "Handed to a person: the letter could not be completed automatically",
+  );
+  await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await openCase(page, CASES.maria);
+  await expect(page.getByRole("button", { name: "Draft a reply" })).toBeVisible();
+});
