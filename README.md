@@ -294,7 +294,7 @@ text already sent to a model, and the gap between a verified quote and the reaso
 
 ## Status
 
-Built (v0.1.0; see the [changelog](CHANGELOG.md)):
+Built (v0.2.0; see the [changelog](CHANGELOG.md)):
 - the database layer, the retrieval pipeline, both question workflows and the complaint workflow;
 - the HTTP API, the MCP server and the dispatcher;
 - the TypeScript web front end, with browser tests;

@@ -32,3 +32,18 @@ def test_ci_and_the_agent_image_use_the_same_uv():
     ci = re.search(r'version: "(\d+\.\d+\.\d+)"', (REPO / ".github" / "workflows" / "ci.yml").read_text())
     image = re.search(r"astral-sh/uv:(\d+\.\d+\.\d+)@", (REPO / "deploy" / "agent.Dockerfile").read_text())
     assert ci and image and ci.group(1) == image.group(1)
+
+
+def test_the_release_version_is_the_same_everywhere():
+    """The agent package, the web package, the API's OpenAPI document and the latest CHANGELOG release agree."""
+    import json
+    import tomllib
+
+    from casewarden.config import REPO
+
+    agent = tomllib.loads((REPO / "services" / "agent" / "pyproject.toml").read_text())["project"]["version"]
+    web = json.loads((REPO / "apps" / "web" / "package.json").read_text())["version"]
+    api = re.search(r'FastAPI\([^)]*version="([^"]+)"', (SRC / "api.py").read_text())
+    released = re.search(r"^## \[(\d+\.\d+\.\d+)\]", (REPO / "CHANGELOG.md").read_text(), re.M)
+    assert api and released
+    assert agent == web == api.group(1) == released.group(1)

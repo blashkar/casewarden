@@ -136,7 +136,7 @@ User = Annotated[str, Depends(current_user)]
 
 
 def create_app(service: Service, secret: str) -> FastAPI:
-    app = FastAPI(title="casewarden agent service", version="0.1.0")
+    app = FastAPI(title="casewarden agent service", version="0.2.0")
     app.state.token_secret = secret
     app.middleware("http")(telemetry.http_middleware())
 
