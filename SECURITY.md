@@ -4,6 +4,10 @@ casewarden is a reference implementation of permission-aware retrieval and agent
 repository is synthetic, and the stack is built to run on a local machine, with every port published on loopback
 only.
 
+## Supported versions
+
+Fixes go to the latest release and to `main`. Older 0.x releases are not patched.
+
 ## Reporting a vulnerability
 
 Please report privately through GitHub: **Security → Report a vulnerability** on this repository. Do not open a
