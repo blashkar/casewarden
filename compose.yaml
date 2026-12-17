@@ -95,6 +95,9 @@ services:
       CW_INSECURE_COOKIE: "1"
     volumes:
       - world:/repo/corpus/out:ro
+    # The e2e browser reaches the app as web-app: Chromium treats the bare name "web" as a top-level domain on
+    # its HTTPS-only list and refuses plain http to it.
+    networks: { default: { aliases: [web-app] } }
     ports: ["127.0.0.1:3000:3000"]
     read_only: true
     tmpfs: [/tmp, /repo/apps/web/.next/cache]
