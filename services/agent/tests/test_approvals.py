@@ -217,11 +217,26 @@ def test_empty_sources_are_refused(db, users, maria_draft):
 
 def test_audit_is_write_only_for_the_app(db, users):
     with db.as_user(users["sam"]) as conn:
-        conn.execute("INSERT INTO app.audit (actor, action) VALUES (%s, 'test')", (users["sam"],))
+        conn.execute("INSERT INTO app.audit (actor, action, channel) VALUES (%s, 'read', 'api')", (users["sam"],))
     with pytest.raises(psycopg.errors.InsufficientPrivilege), db.as_user(users["sam"]) as conn:
         conn.execute("SELECT count(*) FROM app.audit")
+
+
+@pytest.mark.parametrize(
+    "actor, action",
+    [
+        ("priya", "read"),  # another user's read
+        (None, "read"),
+        (None, "letter_held"),  # system events, with no actor
+        (None, "sent_after_revocation"),
+        (None, "letter_failed"),
+        ("sam", "facts_confirmed"),  # written by the facts trigger only
+        ("sam", "letter_held"),
+    ],
+)
+def test_the_app_writes_only_its_own_reads_to_the_audit(db, users, actor, action):
     with pytest.raises(psycopg.errors.InsufficientPrivilege), db.as_user(users["sam"]) as conn:
-        conn.execute("INSERT INTO app.audit (actor, action) VALUES (%s, 'forged')", (users["priya"],))
+        conn.execute("INSERT INTO app.audit (actor, action) VALUES (%s, %s)", (users[actor] if actor else None, action))
 
 
 def test_overlapping_policy_versions_are_refused(admin, seeded):

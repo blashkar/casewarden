@@ -55,6 +55,7 @@ The rules the design exists to keep. Code comments, migrations and tests cite th
 | A wrong incident date selects the wrong policy | The officer confirms the facts with the complaint itself on screen beside the model's proposal; retrieval uses the confirmed date; facts are attributed, audited and bound to the letter by version | `test_policy_version_follows_the_confirmed_date`, `test_facts.py`, the e2e complaint flow |
 | A client claims to be someone else | Identity only from a 60-second signed token; no request field names a user or thread | `test_bad_tokens_are_refused`, `test_there_is_no_way_to_pass_a_thread_id_or_user`, MCP tests |
 | Text leaves the service unrecorded | A `read` audit row per document returned, with channel; guard tests force every new route and tool to be classified | `test_every_route_is_classified`, `test_every_tool_is_classified` |
+| The app forges an audit event: a system event (a letter held, failed or sent late) or a row in another user's name | The app role may insert only `read` rows with itself as actor; facts changes and dispatcher events are written by definer triggers and functions | `test_the_app_writes_only_its_own_reads_to_the_audit` |
 | A pooled connection carries one user's identity to the next | Identity set per transaction; pool resets session state | `test_session_identity_does_not_survive_the_pool` + control |
 | Secrets or personal data reach the public repo | gitleaks and a private-data check in the commit hook and CI | `scripts/check-private-test.sh` |
 
