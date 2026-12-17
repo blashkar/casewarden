@@ -14,10 +14,19 @@ updates:
     directory: /
     schedule: { interval: weekly }
     groups: { actions: { patterns: ["*"] } }
+  # Python, Node and uv in the images move with .python-version and the CI workflow, never on their own, so
+  # only patch and digest updates come from here. A runtime upgrade is a deliberate change across all three.
   - package-ecosystem: docker
     directory: /deploy
     schedule: { interval: weekly }
     groups: { images: { patterns: ["*"] } }
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: node
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "*astral-sh/uv"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
