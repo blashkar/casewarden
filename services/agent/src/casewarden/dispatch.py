@@ -45,7 +45,7 @@ class Report:
     held: int = 0
     sent: int = 0  # accepted by the sender in this pass
     failed: int = 0
-    sent_after_hold: int = 0  # of those, held or failed by another dispatcher while this one was sending
+    sent_late: int = 0  # of those, held or failed by another dispatcher while this one was sending
 
 
 def hold_uncleared(conn: psycopg.Connection[DictRow]) -> int:
@@ -106,6 +106,6 @@ def dispatch(dsn: str, sender: Sender, limit: int = 20, max_attempts: int = 5) -
                 # Not ours any more: taken over (its new owner resends with the same key and marks it), or held or
                 # failed by another dispatcher, in which case the letter is recorded as sent all the same.
                 if not move_own(conn, letter, "sent"):
-                    late = conn.execute("SELECT app.record_sent_after_hold(%s) AS recorded", (letter["id"],)).fetchone()
-                    report.sent_after_hold += bool(late and late["recorded"])
+                    late = conn.execute("SELECT app.record_late_send(%s) AS recorded", (letter["id"],)).fetchone()
+                    report.sent_late += bool(late and late["recorded"])
     return report

@@ -82,7 +82,7 @@ itself when it finds the body unreadable. Others hold only queued letters and ex
 marks a letter sent, held or failed only while the claim is still its own (the `claimed_at` it claimed with).
 If its claim expired during a slow send and another dispatcher then held the letter, or marked it failed, the
 sender has accepted it all the same: the first dispatcher records it once per run as `sent_after_revocation`
-(`sent_after_hold` or `sent_after_failure`) through `app.record_sent_after_hold`.
+(`sent_after_hold` or `sent_after_failure`) through `app.record_late_send`.
 
 The outbox id is the idempotency key; a crash between send and mark resends with the same key, and the sender
 is expected to deliver once per key (the fake sender in the tests does). The window between reading the body

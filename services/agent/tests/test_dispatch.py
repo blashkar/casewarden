@@ -224,7 +224,7 @@ def test_a_live_claim_is_never_held_by_another_dispatcher(queued, admin):
 
     a = dispatch.dispatch(DSN("cw_dispatch"), SlowSender(revoke_then_dispatch))
     assert other[0].held == 0
-    assert (a.sent, a.sent_after_hold) == (1, 0)
+    assert (a.sent, a.sent_late) == (1, 0)
     assert status(admin, queued["draft"]) == "sent"
     rows = admin.execute("SELECT action, decision FROM app.audit WHERE run_id = %s", (queued["run"],)).fetchall()
     assert {"action": "sent_after_revocation", "decision": "no_longer_valid"} in rows
@@ -243,7 +243,7 @@ def test_a_letter_held_after_its_claim_expired_is_recorded_as_sent(queued, admin
     sender = SlowSender(revoke_then_dispatch)
     a = dispatch.dispatch(DSN("cw_dispatch"), sender)
     assert other[0].held == 1 and len(sender.delivered) == 1
-    assert (a.sent, a.sent_after_hold) == (1, 1)
+    assert (a.sent, a.sent_late) == (1, 1)
     assert status(admin, queued["draft"]) == "held"
     rows = admin.execute("SELECT action, decision FROM app.audit WHERE run_id = %s", (queued["run"],)).fetchall()
     assert {"action": "letter_held", "decision": "no_longer_valid"} in rows
@@ -261,7 +261,7 @@ def test_a_claim_taken_over_is_marked_by_its_new_owner_only(queued, admin, no_le
 
     a_sender = SlowSender(dispatch_meanwhile)
     a = dispatch.dispatch(DSN("cw_dispatch"), a_sender)
-    assert other[0].sent == 1 and (a.sent, a.sent_after_hold) == (1, 0)
+    assert other[0].sent == 1 and (a.sent, a.sent_late) == (1, 0)
     assert status(admin, queued["draft"]) == "sent"
     assert set(a_sender.delivered) == set(b_sender.delivered)  # the same idempotency key
     actions = [r["action"] for r in admin.execute("SELECT action FROM app.audit WHERE run_id = %s", (queued["run"],))]
@@ -271,9 +271,9 @@ def test_a_claim_taken_over_is_marked_by_its_new_owner_only(queued, admin, no_le
 def test_the_late_send_record_applies_only_to_a_held_letter(queued, admin):
     with psycopg.connect(DSN("cw_dispatch"), row_factory=dict_row, autocommit=True) as d:
         letter = d.execute("SELECT id FROM app.outbox WHERE draft_id = %s", (queued["draft"],)).fetchone()["id"]
-        assert d.execute("SELECT app.record_sent_after_hold(%s) AS r", (letter,)).fetchone()["r"] is None
+        assert d.execute("SELECT app.record_late_send(%s) AS r", (letter,)).fetchone()["r"] is None
     with psycopg.connect(DSN("cw_app")) as app, pytest.raises(psycopg.errors.InsufficientPrivilege):
-        app.execute("SELECT app.record_sent_after_hold(%s)", (letter,))
+        app.execute("SELECT app.record_late_send(%s)", (letter,))
 
 
 def test_a_letter_failed_by_another_dispatcher_after_a_takeover_is_recorded_as_sent(queued, admin, no_lease):
@@ -290,7 +290,7 @@ def test_a_letter_failed_by_another_dispatcher_after_a_takeover_is_recorded_as_s
         other.append(dispatch.dispatch(DSN("cw_dispatch"), Down(), max_attempts=2))
 
     a = dispatch.dispatch(DSN("cw_dispatch"), SlowSender(dispatch_meanwhile))
-    assert other[0].failed == 1 and (a.sent, a.sent_after_hold) == (1, 1)
+    assert other[0].failed == 1 and (a.sent, a.sent_late) == (1, 1)
     assert status(admin, queued["draft"]) == "failed"
     rows = admin.execute("SELECT action, decision FROM app.audit WHERE run_id = %s", (queued["run"],)).fetchall()
     assert {"action": "sent_after_revocation", "decision": "sent_after_failure"} in rows
@@ -304,7 +304,7 @@ def test_a_late_send_is_recorded_once(queued, admin, no_lease):
     dispatch.dispatch(DSN("cw_dispatch"), SlowSender(revoke_then_dispatch))
     with psycopg.connect(DSN("cw_dispatch"), row_factory=dict_row, autocommit=True) as d:
         letter = d.execute("SELECT id FROM app.outbox WHERE draft_id = %s", (queued["draft"],)).fetchone()["id"]
-        assert d.execute("SELECT app.record_sent_after_hold(%s) AS r", (letter,)).fetchone()["r"] is None
+        assert d.execute("SELECT app.record_late_send(%s) AS r", (letter,)).fetchone()["r"] is None
     n = admin.execute(
         "SELECT count(*) FROM app.audit WHERE run_id = %s AND action = 'sent_after_revocation'", (queued["run"],)
     ).fetchone()["count"]
