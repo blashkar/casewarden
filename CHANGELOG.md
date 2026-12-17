@@ -20,8 +20,8 @@ the database schema or a retrieval config's hash.
 ### Changed
 
 - **One time budget per step:** `CW_STEP_BUDGET_SECONDS` (default 300) bounds the model calls of a step, and the web
-  front end waits that long plus a margin, so it no longer gives up on a step that is still running; if a wait
-  still runs out, the page says the run is still working instead of reporting a refusal (ADR-0009).
+  front end waits that long plus a margin, so it waits out any step still within its budget; if a wait still runs
+  out, the page says the run is still working, never that it was refused (ADR-0009).
 
 ## [0.2.0] - 2026-12-17
 
