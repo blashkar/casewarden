@@ -74,11 +74,16 @@ export async function startComplaint(form: FormData): Promise<void> {
 export async function confirmFacts(form: FormData): Promise<void> {
   const user = await requireUser();
   const runId = uuidOrThrow(form.get("run_id"));
-  await agent<RunView>(user, runPath(runId, "facts"), {
-    method: "POST",
-    body: { complaint_type: form.get("complaint_type"), event_date: form.get("event_date") },
-  });
-  redirect(`/runs/${runId}`);
+  let note = "";
+  try {
+    await agent<RunView>(user, runPath(runId, "facts"), {
+      method: "POST",
+      body: { complaint_type: form.get("complaint_type"), event_date: form.get("event_date") },
+    });
+  } catch (e) {
+    note = refusal(e);
+  }
+  redirect(`/runs/${runId}${note ? `?refused=${encodeURIComponent(note)}` : ""}`);
 }
 
 export async function decide(form: FormData): Promise<void> {
@@ -91,7 +96,25 @@ export async function decide(form: FormData): Promise<void> {
       body: { decision: form.get("decision") === "approve" ? "approve" : "reject" },
     });
   } catch (e) {
-    note = e instanceof AgentError ? e.detail : "error";
+    note = refusal(e);
   }
   redirect(`/runs/${runId}${note ? `?refused=${encodeURIComponent(note)}` : ""}`);
+}
+
+export async function retryRun(form: FormData): Promise<void> {
+  const user = await requireUser();
+  const runId = uuidOrThrow(form.get("run_id"));
+  let note = "";
+  try {
+    await agent<RunView>(user, runPath(runId, "retry"), { method: "POST" });
+  } catch (e) {
+    note = refusal(e);
+  }
+  redirect(`/runs/${runId}${note ? `?refused=${encodeURIComponent(note)}` : ""}`);
+}
+
+/** What to tell the user about a failed action. A stopped run needs no note: its page says it stopped. */
+function refusal(e: unknown): string {
+  if (!(e instanceof AgentError)) return "error";
+  return e.detail === "run_stopped" ? "" : e.detail;
 }

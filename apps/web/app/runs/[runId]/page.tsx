@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { agent, AgentError } from "@/lib/agent";
 import { casePath, runPath, uuidOrThrow } from "@/lib/ids";
-import { COMPLAINT_TYPES } from "@/lib/labels";
+import { COMPLAINT_TYPES, RUN_STATUS } from "@/lib/labels";
 import { currentUser } from "@/lib/session";
 import type { CaseDetail, Draft, Facts, RunStatus } from "@/lib/types";
 import { Complaint } from "../../complaint";
@@ -12,7 +12,7 @@ const STATUS: Record<string, string> = {
   queued: "Approved and queued for sending",
   needs_human: "Handed to a person: the letter could not be completed automatically",
 };
-import { confirmFacts, decide } from "../../actions";
+import { confirmFacts, decide, retryRun } from "../../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -52,7 +52,12 @@ export default async function Run({
     }
     throw e;
   }
-  const status = STATUS[run.waiting_for ?? run.outcome ?? ""] ?? run.status;
+  const status =
+    run.status === "stopped"
+      ? `Stopped: a step could not finish (${run.stop_code ?? "unknown"})`
+      : (STATUS[run.waiting_for ?? run.outcome ?? ""] ?? RUN_STATUS[run.status] ?? run.status);
+  // Between pauses: stopped on an error, or still running, or ended mid-step when its process stopped.
+  const retryable = (run.status === "stopped" || run.status === "running") && !run.waiting_for;
   return (
     <>
       <section>
@@ -60,7 +65,20 @@ export default async function Run({
         <p data-testid="run-status">{status}</p>
         {run.case_id && <a href={`/cases/${run.case_id}`}>Open the case</a>}
       </section>
-      {refused && <section className="bad">Refused by the database: {refused}</section>}
+      {refused === "run_busy" && <section>This run is still working; refresh in a moment.</section>}
+      {refused && refused !== "run_busy" && <section className="bad">Refused by the database: {refused}</section>}
+      {retryable && (
+        <section>
+          <h2>Retry the run</h2>
+          <p className="muted">
+            The run continues from its last completed step, as you. Steps already done are not repeated.
+          </p>
+          <form action={retryRun}>
+            <input type="hidden" name="run_id" value={runId} />
+            <button>Retry</button>
+          </form>
+        </section>
+      )}
       {!draft && run.waiting_for === "confirm_facts" && (
         <section>
           <h2>Confirm the facts</h2>

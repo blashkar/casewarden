@@ -9,6 +9,7 @@ export const COMPLAINT_TYPES: Record<string, string> = {
 export const RUN_STATUS: Record<string, string> = {
   running: "Running",
   waiting: "Waiting",
+  stopped: "Stopped",
   needs_human: "With a person",
   done: "Done",
   failed: "Failed",

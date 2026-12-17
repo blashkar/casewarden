@@ -211,4 +211,4 @@ def test_control_without_reset_the_identity_leaks(seeded, users):
     try:
         assert leaks_through_pool(database, users["priya"])
     finally:
-        database.close()
+        database.pool.close()

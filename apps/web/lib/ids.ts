@@ -11,7 +11,7 @@ export function casePath(caseId: unknown): string {
   return `/cases/${encodeURIComponent(uuidOrThrow(caseId))}`;
 }
 
-export function runPath(runId: unknown, rest: "" | "facts" | "draft" | "decision"): string {
+export function runPath(runId: unknown, rest: "" | "facts" | "draft" | "decision" | "retry"): string {
   const base = `/runs/${encodeURIComponent(uuidOrThrow(runId))}`;
   return rest ? `${base}/${rest}` : base;
 }
