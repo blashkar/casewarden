@@ -7,6 +7,59 @@ the database schema or a retrieval config's hash.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
+Fixes to letters, run recovery and the dispatcher, with the database enforcing more of each rule itself.
+
+### Added
+
+- **Recovering runs:** a run whose step raises an error is `stopped`, with a short error code and never the
+  error's message. `POST /runs/{id}/retry` continues it from its last checkpoint, as the user who retries. A run
+  whose process ended mid-step stays `running` and can be retried the same way. The run page shows the stopped
+  state and a Retry button.
+- **Handing a run to a person:** `POST /runs/{id}/handoff` closes an open run as `needs_human`: a run whose step
+  keeps failing, or a draft an officer abandons before or after the facts step. The handoff is audited with the
+  user who made it. The run page offers "Hand to a person" on stopped and paused runs.
+- **One open complaint run per case:** starting a reply while one is open answers `409 run_open` with the open
+  run's id, and the case page links to it.
+
+### Changed
+
+- **One request moves a run at a time.** Starting, confirming facts, deciding, retrying and handing over hold a
+  lock on the run; a second request meanwhile answers `409 run_busy`, and the web app asks the user to refresh.
+- **The checkpoint says where a run is paused.** A run is reported `waiting` exactly while it is paused for a
+  person, and a run that is done or with a person accepts no facts, decision or retry.
+- A step error answers `409 run_stopped` with its `code` and the `run_id`; run views include `stop_code`.
+- A workflow is refused at compile time if it drafts a letter without retrieving for the confirmed date first.
+- CI tests with the same uv as the agent image, and a guard keeps the two equal.
+
+### Fixed
+
+- A redraft after a facts change retrieves again and quotes the policy in force on the new date.
+- The dispatcher moves only its own claims: another dispatcher holds only queued letters and expired claims,
+  and a letter is marked sent, held or failed only while its claim is the dispatcher's own. A letter the sender
+  accepted after another dispatcher held it or marked it failed is recorded once as `sent_after_revocation`.
+- The agent's answer step, rerun after a crash, verifies its stored answer and answers once.
+
+### Security
+
+- The app's database role writes only its own `read` audit rows. Facts changes, handoffs and dispatcher events
+  are written by the database's own definer functions and triggers, so no app connection can forge a system
+  event or a row in another user's name.
+- The database refuses a draft that quotes a policy version not in force on its facts date.
+- The database refuses an approval or a queued letter for a run that is done or with a person.
+
+### Upgrading
+
+- Migrations `005` to `012` apply in order through `casewarden-migrate` (`make db`).
+- `009` adds a unique index allowing one open complaint run per case, and fails on a database that already has
+  two open complaint runs on one case. Hand the extra run to a person first (set its status to `needs_human`),
+  then migrate again.
+- `011` adds a unique index allowing one `sent_after_revocation` audit row per run; a database with two such
+  rows for one run needs the duplicate removed first.
+- API clients should handle the `stopped` run status and the `409` codes `run_stopped`, `run_busy` and
+  `run_open`.
+
 ## [0.1.0] - 2026-12-16
 
 The first release: a working, tested reference implementation of retrieval and agent workflows under Postgres
@@ -54,5 +107,6 @@ row-level security. All data is synthetic.
 - The injected-letter study is not built.
 - The web app's API types are hand-written, not generated from the OpenAPI schema.
 
-[Unreleased]: https://github.com/blashkar/casewarden/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/blashkar/casewarden/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/blashkar/casewarden/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/blashkar/casewarden/releases/tag/v0.1.0
