@@ -55,7 +55,9 @@ export default async function Run({
   const status =
     run.status === "stopped"
       ? `Stopped: a step could not finish (${run.stop_code ?? "unknown"})`
-      : (STATUS[run.waiting_for ?? run.outcome ?? run.status] ?? RUN_STATUS[run.status] ?? run.status);
+      : run.status === "needs_human" && run.outcome !== "needs_human"
+        ? "Handed to a person"
+        : (STATUS[run.waiting_for ?? run.outcome ?? ""] ?? RUN_STATUS[run.status] ?? run.status);
   // Between pauses: stopped on an error, or still running, or ended mid-step when its process stopped.
   const retryable = (run.status === "stopped" || run.status === "running") && !run.waiting_for;
   return (
@@ -109,6 +111,7 @@ export default async function Run({
             </div>
             <button>Confirm and draft</button>
           </form>
+          <HandOff runId={runId} />
         </section>
       )}
       {draft && (
@@ -121,8 +124,20 @@ export default async function Run({
             <button name="decision" value="approve">Approve and queue</button>
             <button name="decision" value="reject" className="secondary">Reject</button>
           </form>}
+          {run.waiting_for && <HandOff runId={runId} />}
         </section>
       )}
     </>
+  );
+}
+
+/** Abandon a paused run: it closes, a person takes over, and the case can start a new reply. */
+function HandOff({ runId }: { runId: string }) {
+  return (
+    <form action={handRunToPerson}>
+      <input type="hidden" name="run_id" value={runId} />
+      <p className="muted">Not going ahead with this reply? Close the run and hand the case to a person.</p>
+      <button className="secondary">Hand to a person</button>
+    </form>
   );
 }

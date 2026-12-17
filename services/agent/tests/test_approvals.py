@@ -420,3 +420,23 @@ def test_cannot_attach_a_question_to_someone_elses_run(fresh, db, users):
                         VALUES (gen_random_uuid(), %s, %s, 'q', '2026-01-01')""",
             (run_id, users["sam"]),
         )
+
+
+def hand_to_person(db, user_id, run_id):
+    with db.as_user(user_id) as conn:
+        assert conn.execute("SELECT app.hand_run_to_person(%s) AS moved", (run_id,)).fetchone()["moved"]
+
+
+def test_a_closed_run_takes_no_approval(db, users, maria_draft):
+    m = maria_draft
+    hand_to_person(db, users["sam"], m["run"])
+    with pytest.raises(psycopg.errors.CheckViolation, match="the run is closed"):
+        approve(db, users["priya"], m["draft"], m["case"], m["sha"])
+
+
+def test_a_closed_run_queues_no_letter_even_when_approved(db, users, maria_draft):
+    m = maria_draft
+    approve(db, users["priya"], m["draft"], m["case"], m["sha"])
+    hand_to_person(db, users["sam"], m["run"])
+    with pytest.raises(psycopg.errors.CheckViolation, match="the run is closed"):
+        enqueue(db, users["priya"], m["run"], m["draft"], m["case"])
