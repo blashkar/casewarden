@@ -15,6 +15,9 @@ from test_rls_properties import GROUPS, STAFF, apply
 pytestmark = pytest.mark.db
 
 
+FACTS_DATE = "2026-01-01"
+
+
 @st.composite
 def scenarios(draw, documents: list[str], cases: list[str], fitting: dict[str, list[str]]):
     # Biased toward broad access and cleared documents, so that every rule is seen both allowing and refusing
@@ -26,7 +29,7 @@ def scenarios(draw, documents: list[str], cases: list[str], fitting: dict[str, l
         "case_grants": {c: draw(subsets) for c in cases},
         "cleared": {d: draw(st.sampled_from([True, True, True, False])) for d in documents},
         "case": (case := draw(st.sampled_from(cases))),
-        # Mostly sources that fit the case (policies and its own documents), sometimes any document at all.
+        # Mostly sources that fit the case (policies in force and its own documents), sometimes any document.
         "sources": draw(
             st.lists(
                 st.sampled_from(fitting[case]) if draw(st.integers(0, 3)) else st.sampled_from(documents),
@@ -40,6 +43,14 @@ def scenarios(draw, documents: list[str], cases: list[str], fitting: dict[str, l
         "approver": draw(st.sampled_from(STAFF)),
         "purpose": draw(st.sampled_from(["internal", "customer_letter"])),
     }
+
+
+def in_force(doc) -> bool:
+    """Not a policy, or the policy version in force on the facts date the scenarios use."""
+    until = doc.get("valid_to")
+    return doc["kind"] != "policy" or (
+        str(doc["valid_from"]) <= FACTS_DATE and (until is None or FACTS_DATE < str(until))
+    )
 
 
 class Oracle:
@@ -66,16 +77,7 @@ class Oracle:
         return all(self.w["cleared"][d] and fits(d) for d in docs)
 
     def in_force(self, docs):
-        """Every policy quoted is the version in force on the facts date (FACTS_DATE)."""
-
-        def ok(d):
-            doc = self.docs[d]
-            until = doc.get("valid_to")
-            return doc["kind"] != "policy" or (
-                str(doc["valid_from"]) <= FACTS_DATE and (until is None or FACTS_DATE < str(until))
-            )
-
-        return all(ok(d) for d in docs)
+        return all(in_force(self.docs[d]) for d in docs)
 
     def manager(self, u):
         return "managers" in self.groups(u)
@@ -122,7 +124,6 @@ def as_admin(admin, sql, params):
     return admin.execute(sql, params)
 
 
-FACTS_DATE = "2026-01-01"
 DRAFT = """INSERT INTO app.drafts (id, run_id, case_id, version, body, claims, author_id, source_document_ids,
                 facts_type, facts_event_date, facts_version)
            VALUES (%s, %s, %s, %s, 'letter', '[]', %s, %s,
@@ -136,7 +137,7 @@ def ids(seeded):
 
 def test_writes_match_the_oracle(admin, ids, users, seeded):
     documents, cases = ids
-    fitting = {c: [d["id"] for d in seeded["documents"] if d["case_id"] in (None, c)] for c in cases}
+    fitting = {c: [d["id"] for d in seeded["documents"] if d["case_id"] in (None, c) and in_force(d)] for c in cases}
     seen: Counter = Counter()
 
     @settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
