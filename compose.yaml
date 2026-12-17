@@ -29,7 +29,9 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d casewarden"]
+      # Over TCP: on a fresh volume the image first runs a temporary server for initdb on the unix socket only, then
+      # stops it to start the real one. Checking the socket can pass against the temporary server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d casewarden"]
       interval: 2s
       timeout: 3s
       retries: 30

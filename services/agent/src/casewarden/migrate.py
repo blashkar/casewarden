@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import psycopg
@@ -107,8 +109,39 @@ def hand_definers(conn: psycopg.Connection, role: str) -> None:
         conn.execute(sql.SQL("ALTER FUNCTION {} OWNER TO {}").format(sql.SQL(signature), sql.Identifier(role)))
 
 
+# What a server that is still starting answers. Errors at connect carry no SQLSTATE, so they are told apart by
+# message; anything else, such as a wrong password, is not waited out.
+STARTING = (
+    "connection refused",
+    "the database system is starting up",
+    "the database system is shutting down",
+    "server closed the connection unexpectedly",
+)
+
+
+def connect_when_ready(
+    dsn: str,
+    wait: float = 30.0,
+    connect: Callable[[str], psycopg.Connection] = psycopg.connect,
+    sleep: Callable[[float], None] = time.sleep,
+) -> psycopg.Connection:
+    """Connect, retrying with growing pauses for up to `wait` seconds while the server is still starting. Any other
+    error, and the last refusal, propagate."""
+    pause, waited = 0.25, 0.0
+    while True:
+        try:
+            return connect(dsn)
+        except psycopg.OperationalError as e:
+            starting = any(s in str(e).lower() for s in STARTING)
+            if not starting or waited + pause > wait:
+                raise
+            sleep(pause)
+            waited += pause
+            pause = min(pause * 2, 4.0)
+
+
 def migrate(dsn: str | None = None) -> list[str]:
-    with psycopg.connect(dsn or settings().dsn("postgres")) as conn:
+    with connect_when_ready(dsn or settings().dsn("postgres")) as conn:
         with conn.transaction():
             create_roles(conn)
             return apply(conn)
