@@ -124,6 +124,12 @@ def validate(wf: dict[str, Any]) -> None:
         drafts = [i for i, x in enumerate(before) if nodes[x]["type"] == "model_cited"]
         if not drafts or max(drafts) > min(verifies):
             raise WorkflowError("a letter workflow drafts with model_cited before verifying")
+    # A draft whose facts changed goes back to retrieval (see _after_failed_draft), so one must come before it.
+    for i, name in enumerate(chain):
+        if nodes[name]["type"] == "model_cited" and not any(
+            nodes[x]["type"] == "retrieve" and nodes[x]["as_of"] == "confirmed_event_date" for x in chain[:i]
+        ):
+            raise WorkflowError(f"{name}: model_cited needs a retrieve as_of confirmed_event_date before it")
 
 
 def compile_workflow(wf: dict[str, Any]) -> Any:
@@ -178,8 +184,8 @@ def _after_failed_draft(state: n.RunState, wf: dict[str, Any]) -> str:
                 target = str(spec["retry_to"])
                 if state.get("verify_result") == "facts_changed":
                     chain = wf["chain"]
-                    earlier = [x for x in chain[: chain.index(target)] if wf["nodes"][x]["type"] == "retrieve"]
-                    return earlier[-1] if earlier else "needs_human"
+                    # validate() guarantees a retrieve node before every model_cited node.
+                    return [x for x in chain[: chain.index(target)] if wf["nodes"][x]["type"] == "retrieve"][-1]
                 return target
     return "needs_human"
 
