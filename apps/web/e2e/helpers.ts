@@ -32,6 +32,17 @@ export async function signIn(page: Page, name: string, base = "", waitForHome = 
   if (waitForHome) await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
 }
 
+/** A case has one open complaint run at a time. Tests that start a run first hand any earlier open run on the
+ * case to a person, as an officer would before starting again. */
+export async function closeOpenRuns(opened: string) {
+  await sql(
+    `UPDATE app.runs SET status = 'needs_human', stop_code = NULL
+     WHERE workflow = 'complaint' AND status IN ('running', 'waiting', 'stopped')
+       AND case_id = (SELECT id FROM app.cases WHERE opened_on = $1)`,
+    [opened],
+  );
+}
+
 export async function openCase(page: Page, opened: string) {
   await page.goto("/");
   await page.getByRole("link", { name: `Case opened ${opened}` }).click();
@@ -39,6 +50,7 @@ export async function openCase(page: Page, opened: string) {
 
 /** Start a run on the case page and confirm the facts the model proposed. Returns the run page URL. */
 export async function draftReply(page: Page, opened: string): Promise<string> {
+  await closeOpenRuns(opened);
   await openCase(page, opened);
   await page.getByRole("button", { name: "Draft a reply" }).click();
   await expect(page.getByTestId("run-status")).toHaveText("Waiting for the officer to confirm the facts");

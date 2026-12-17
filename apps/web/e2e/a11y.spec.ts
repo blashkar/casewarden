@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { ask, CASES, draftReply, expectAccessible, openCase, signIn } from "./helpers";
+import { ask, CASES, closeOpenRuns, draftReply, expectAccessible, openCase, signIn } from "./helpers";
 
 test("sign-in page is accessible and works from the keyboard alone", async ({ page }) => {
   await page.goto("/");
@@ -16,6 +16,7 @@ test("home, answer, case and run pages are accessible", async ({ page }) => {
   await expectAccessible(page);
   await ask(page, "What is the most the bank reimburses for a single instant transfer scam?");
   await expectAccessible(page);
+  await closeOpenRuns(CASES.maria);
   await openCase(page, CASES.maria);
   await expectAccessible(page);
   await page.getByRole("button", { name: "Draft a reply" }).click();
