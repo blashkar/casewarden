@@ -37,6 +37,10 @@ def _display_text(title: str, text: str | None) -> str | None:
     return "\n\n".join(p.removeprefix(f"{title}. ") for p in text.split("\n\n"))
 
 
+# Statuses after which nothing moves the run again: finished, or handed to a person.
+CLOSED = ("done", "needs_human", "failed")
+
+
 def _waiting_for(snapshot: Any) -> str | None:
     """The kind of pause a run is at ("confirm_facts" or "approve"), or None if it is not paused."""
     return next((i.value.get("kind") for t in snapshot.tasks for i in t.interrupts), None)
@@ -124,8 +128,8 @@ class Service:
     def _expect_pause(self, run: dict[str, Any], kind: Literal["confirm_facts", "approve"]) -> None:
         """Refuse an action meant for another pause before anything is written: facts posted while a draft waits
         for approval would otherwise change the confirmed facts and then fail inside the approval step. The
-        checkpoint, not the status column, says where the run is paused."""
-        if _waiting_for(self._snapshot(run)) != kind:
+        checkpoint, not the status column, says where the run is paused; a closed run accepts nothing."""
+        if run["status"] in CLOSED or _waiting_for(self._snapshot(run)) != kind:
             raise WrongState(str(run["id"]))
 
     @contextmanager
@@ -256,9 +260,9 @@ class Service:
         run = self._run(user_id, run_id)
         snapshot = self._snapshot(run)
         v = snapshot.values
-        waiting_for = _waiting_for(snapshot)
+        waiting_for = None if run["status"] in CLOSED else _waiting_for(snapshot)
         # A run is waiting exactly while its checkpoint is paused for a person; a run recorded as waiting that is
-        # not paused stopped between its pause and its next one.
+        # not paused stopped between its pause and its next one. A closed run stays closed.
         if waiting_for is not None:
             status = "waiting"
         elif run["status"] == "waiting":
@@ -276,9 +280,20 @@ class Service:
         run = self._run(user_id, run_id)  # first, so a run the caller may not see is never reported busy
         with self._one_segment(run_id):
             snapshot = self._snapshot(run)
-            if _waiting_for(snapshot) or not snapshot.next:  # paused for a person, or finished
+            if run["status"] in CLOSED or _waiting_for(snapshot) or not snapshot.next:  # closed, paused, finished
                 raise WrongState(str(run["id"]))
             return self._invoke(user_id, run, None)
+
+    def hand_to_person(self, user_id: str, run_id: str) -> RunView:
+        """Close an open run as `needs_human`, as `user_id`: a run whose step keeps failing, or a draft an
+        officer abandons. The database moves it and audits who did. Not while a step of the run is running."""
+        run = self._run(user_id, run_id)
+        with self._one_segment(run_id):
+            with self.db.as_user(user_id) as conn:
+                row = conn.execute("SELECT app.hand_run_to_person(%s) AS moved", (run_id,)).fetchone()
+            if not (row and row["moved"]):  # already closed
+                raise WrongState(str(run["id"]))
+        return self.status(user_id, run_id)
 
     # ---- policy questions -----------------------------------------------------------------------------------
 

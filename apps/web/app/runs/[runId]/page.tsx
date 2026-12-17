@@ -12,7 +12,7 @@ const STATUS: Record<string, string> = {
   queued: "Approved and queued for sending",
   needs_human: "Handed to a person: the letter could not be completed automatically",
 };
-import { confirmFacts, decide, retryRun } from "../../actions";
+import { confirmFacts, decide, handRunToPerson, retryRun } from "../../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +55,7 @@ export default async function Run({
   const status =
     run.status === "stopped"
       ? `Stopped: a step could not finish (${run.stop_code ?? "unknown"})`
-      : (STATUS[run.waiting_for ?? run.outcome ?? ""] ?? RUN_STATUS[run.status] ?? run.status);
+      : (STATUS[run.waiting_for ?? run.outcome ?? run.status] ?? RUN_STATUS[run.status] ?? run.status);
   // Between pauses: stopped on an error, or still running, or ended mid-step when its process stopped.
   const retryable = (run.status === "stopped" || run.status === "running") && !run.waiting_for;
   return (
@@ -71,11 +71,13 @@ export default async function Run({
         <section>
           <h2>Retry the run</h2>
           <p className="muted">
-            The run continues from its last completed step, as you. Steps already done are not repeated.
+            The run continues from its last completed step, as you. Steps already done are not repeated. If it keeps
+            stopping, hand it to a person: the run closes and the case can start a new reply.
           </p>
-          <form action={retryRun}>
+          <form className="row">
             <input type="hidden" name="run_id" value={runId} />
-            <button>Retry</button>
+            <button formAction={retryRun}>Retry</button>
+            <button formAction={handRunToPerson} className="secondary">Hand to a person</button>
           </form>
         </section>
       )}

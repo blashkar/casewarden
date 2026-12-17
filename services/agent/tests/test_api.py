@@ -459,3 +459,55 @@ def test_a_step_error_at_a_pause_is_traced_by_its_code(spans, db, fresh, users, 
     assert (r["status"], r["waiting_for"]) == ("waiting", "confirm_facts")
     events = [e for s in spans.get_finished_spans() for e in s.events if e.name == "casewarden.segment_error"]
     assert [dict(e.attributes) for e in events] == [{"casewarden.stop_code": "step_failed"}]
+
+
+def test_a_stopped_run_can_be_handed_to_a_person(db, fresh, users, admin):
+    """A run whose step keeps failing is closed by hand: audited with who did it, then nothing moves it again,
+    and the case can start a new reply."""
+    client = TestClient(create_app(service_with(db, failing_once("model_cited:before", StepError())), SECRET))
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    assert client.post(f"/runs/{run_id}/facts", json=facts, headers=auth(users["sam"])).status_code == 409
+
+    assert client.post(f"/runs/{run_id}/handoff", headers=auth(users["olu"])).status_code == 404
+    handed = client.post(f"/runs/{run_id}/handoff", headers=auth(users["sam"])).json()
+    assert (handed["status"], handed["stop_code"], handed["waiting_for"]) == ("needs_human", None, None)
+    row = admin.execute(
+        "SELECT actor, decision FROM app.audit WHERE action = 'run_handed_to_person' AND run_id = %s", (run_id,)
+    ).fetchone()
+    assert (str(row["actor"]), row["decision"]) == (users["sam"], "by_request")
+
+    for path in ("handoff", "retry"):
+        again = client.post(f"/runs/{run_id}/{path}", headers=auth(users["sam"]))
+        assert again.status_code == 409 and again.json() == {"detail": "wrong_state"}
+    assert client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).status_code == 200
+
+
+def test_a_draft_handed_to_a_person_can_no_longer_be_approved(client, fresh, users, admin):
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
+    client.post(f"/runs/{run_id}/facts", json=facts, headers=auth(users["sam"]))
+    handed = client.post(f"/runs/{run_id}/handoff", headers=auth(users["sam"])).json()
+    assert (handed["status"], handed["waiting_for"]) == ("needs_human", None)
+    late = client.post(f"/runs/{run_id}/decision", json={"decision": "approve"}, headers=auth(users["priya"]))
+    assert late.status_code == 409 and late.json() == {"detail": "wrong_state"}
+    n = admin.execute("SELECT count(*) FROM app.outbox WHERE run_id = %s", (run_id,)).fetchone()["count"]
+    assert n == 0
+
+
+def test_a_run_is_not_handed_over_while_a_step_is_running(db, fresh, users):
+    seen = []
+
+    def meanwhile(point):
+        if point == "model_cited:rendered" and not seen:
+            with pytest.raises(RunBusy):
+                service.hand_to_person(users["sam"], run_id)
+            seen.append(point)
+
+    service = service_with(db, meanwhile)
+    maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    run_id = service.start_complaint(users["sam"], maria["id"]).run_id
+    view = service.confirm_facts(users["sam"], run_id, "transfer_scam", date(2026, 9, 12))
+    assert seen and (view.status, view.waiting_for) == ("waiting", "approve")

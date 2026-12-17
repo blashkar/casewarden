@@ -43,6 +43,7 @@ NO_CONTENT_ROUTES = {
     ("POST", "/runs/{run_id}/facts"),
     ("POST", "/runs/{run_id}/decision"),
     ("POST", "/runs/{run_id}/retry"),
+    ("POST", "/runs/{run_id}/handoff"),
 }
 MAX_TTL = 60
 
@@ -252,6 +253,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.post("/runs/{run_id}/retry")
     def retry(run_id: UUID, uid: User) -> dict[str, Any]:
         return view(service.recover(uid, str(run_id)))
+
+    @app.post("/runs/{run_id}/handoff")
+    def handoff(run_id: UUID, uid: User) -> dict[str, Any]:
+        return view(service.hand_to_person(uid, str(run_id)))
 
     return app
 

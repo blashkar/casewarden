@@ -232,6 +232,7 @@ def test_audit_is_write_only_for_the_app(db, users):
         (None, "letter_failed"),
         ("sam", "facts_confirmed"),  # written by the facts trigger only
         ("sam", "letter_held"),
+        ("sam", "run_handed_to_person"),  # written by app.hand_run_to_person only
     ],
 )
 def test_the_app_writes_only_its_own_reads_to_the_audit(db, users, actor, action):
