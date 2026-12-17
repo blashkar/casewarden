@@ -67,7 +67,7 @@ So sending is a state machine, enforced by a trigger on the outbox:
 | From | To | Only when |
 |---|---|---|
 | queued | sending | every source is still cleared (the claim; `FOR UPDATE SKIP LOCKED`) |
-| queued, sending | held | the letter is no longer valid (a source lost clearance, or the facts changed: ADR-0007); writes an audit row; never sent |
+| queued, sending | held | the letter is no longer valid (a source lost clearance, or the facts changed: ADR-0007); writes an audit row; never sent. Another dispatcher holds only queued letters and expired claims; a live claim is held only by its owner, when it finds the body unreadable |
 | sending | sent | the sender accepted it |
 | sending | failed | the sender kept failing (`max_attempts`) |
 | sending | sending | the claim's lease (`app.claim_lease()`, 10 minutes) has expired; a live claim cannot be taken over |
@@ -75,7 +75,10 @@ So sending is a state machine, enforced by a trigger on the outbox:
 Nothing leaves `sent`, `held` or `failed`. The trigger, not the caller, sets `claimed_at`, `attempts` and
 `sent_at`; the dispatcher may update `status` only. Held, failed and sent-after-revocation moves write audit rows. The dispatcher role reads a letter's body only while the letter is
 claimed and every source is still cleared, so clearance withdrawn between claim and send leaves nothing to
-send: the letter is held. The outbox id is the idempotency key; a crash between send and mark resends with the
+send: the letter is held. A dispatcher marks a letter sent, held or failed only while the claim is still its
+own (the `claimed_at` it claimed with). If its claim expired during a slow send and another dispatcher held the
+letter, the sender has accepted it all the same, so the first dispatcher records it as `sent_after_revocation`
+(`sent_after_hold`) through `app.record_sent_after_hold`. The outbox id is the idempotency key; a crash between send and mark resends with the
 same key, and the sender is expected to deliver once per key (the fake sender in the tests does). The window
 between reading the body and the sender accepting it cannot be closed by the database; it is as short as one
 call.

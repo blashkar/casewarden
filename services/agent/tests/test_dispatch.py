@@ -199,3 +199,78 @@ def test_sent_after_revocation_is_audited(queued, admin):
         d.execute("UPDATE app.outbox SET status = 'sent' WHERE draft_id = %s", (queued["draft"],))
     actions = [r["action"] for r in admin.execute("SELECT action FROM app.audit WHERE run_id = %s", (queued["run"],))]
     assert "sent_after_revocation" in actions
+
+
+class SlowSender(dispatch.FakeSender):
+    """A sender that, while it is sending, lets something else happen: another dispatcher's pass."""
+
+    def __init__(self, meanwhile):
+        super().__init__()
+        self.meanwhile = meanwhile
+
+    def send(self, idempotency_key, case_id, body):
+        self.meanwhile()
+        super().send(idempotency_key, case_id, body)
+
+
+def test_a_live_claim_is_never_held_by_another_dispatcher(queued, admin):
+    """Clearance is withdrawn while A is sending; B's pass leaves A's live claim alone, and A's mark records the
+    truth: the letter was sent, after its clearance was withdrawn."""
+    other = []
+
+    def revoke_then_dispatch():
+        uncleared(admin, queued["notes"])
+        other.append(dispatch.dispatch(DSN("cw_dispatch"), dispatch.FakeSender()))
+
+    a = dispatch.dispatch(DSN("cw_dispatch"), SlowSender(revoke_then_dispatch))
+    assert other[0].held == 0
+    assert (a.sent, a.sent_after_hold) == (1, 0)
+    assert status(admin, queued["draft"]) == "sent"
+    rows = admin.execute("SELECT action, decision FROM app.audit WHERE run_id = %s", (queued["run"],)).fetchall()
+    assert {"action": "sent_after_revocation", "decision": "no_longer_valid"} in rows
+    assert not any(r["action"] == "letter_held" for r in rows)
+
+
+def test_a_letter_held_after_its_claim_expired_is_recorded_as_sent(queued, admin, no_lease):
+    """A's claim expires during a slow send and B holds the letter. The sender still accepted it from A, so A
+    records it as sent after it was held."""
+    other = []
+
+    def revoke_then_dispatch():
+        uncleared(admin, queued["notes"])
+        other.append(dispatch.dispatch(DSN("cw_dispatch"), dispatch.FakeSender()))
+
+    sender = SlowSender(revoke_then_dispatch)
+    a = dispatch.dispatch(DSN("cw_dispatch"), sender)
+    assert other[0].held == 1 and len(sender.delivered) == 1
+    assert (a.sent, a.sent_after_hold) == (1, 1)
+    assert status(admin, queued["draft"]) == "held"
+    rows = admin.execute("SELECT action, decision FROM app.audit WHERE run_id = %s", (queued["run"],)).fetchall()
+    assert {"action": "letter_held", "decision": "no_longer_valid"} in rows
+    assert {"action": "sent_after_revocation", "decision": "sent_after_hold"} in rows
+
+
+def test_a_claim_taken_over_is_marked_by_its_new_owner_only(queued, admin, no_lease):
+    """A's claim expires during a slow send; B takes it over, sends with the same key and marks it. A's mark
+    changes nothing and records nothing: the letter is sent, once."""
+    other = []
+    b_sender = dispatch.FakeSender()
+
+    def dispatch_meanwhile():
+        other.append(dispatch.dispatch(DSN("cw_dispatch"), b_sender))
+
+    a_sender = SlowSender(dispatch_meanwhile)
+    a = dispatch.dispatch(DSN("cw_dispatch"), a_sender)
+    assert other[0].sent == 1 and (a.sent, a.sent_after_hold) == (1, 0)
+    assert status(admin, queued["draft"]) == "sent"
+    assert set(a_sender.delivered) == set(b_sender.delivered)  # the same idempotency key
+    actions = [r["action"] for r in admin.execute("SELECT action FROM app.audit WHERE run_id = %s", (queued["run"],))]
+    assert "sent_after_revocation" not in actions
+
+
+def test_the_late_send_record_applies_only_to_a_held_letter(queued, admin):
+    with psycopg.connect(DSN("cw_dispatch"), row_factory=dict_row, autocommit=True) as d:
+        letter = d.execute("SELECT id FROM app.outbox WHERE draft_id = %s", (queued["draft"],)).fetchone()["id"]
+        assert d.execute("SELECT app.record_sent_after_hold(%s) AS r", (letter,)).fetchone()["r"] is None
+    with psycopg.connect(DSN("cw_app")) as app, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        app.execute("SELECT app.record_sent_after_hold(%s)", (letter,))
