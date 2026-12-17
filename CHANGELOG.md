@@ -7,6 +7,13 @@ the database schema or a retrieval config's hash.
 
 ## [Unreleased]
 
+### Added
+
+- **Injected-letter study** (`make injection`): instructions planted in call notes and complaints, against both
+  workflows, with the fake and the local model, reported as rates in the threat model, and a regression test for
+  each attack against a model that obeys it.
+- `corpus/generate_heldout.py`, the generator for the pre-registered held-out question set.
+
 ## [0.2.0] - 2026-12-17
 
 Fixes to letters, run recovery and the dispatcher, with the database enforcing more of each rule itself.
