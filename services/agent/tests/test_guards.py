@@ -63,3 +63,17 @@ def test_the_committed_api_schema_and_web_types_are_current():
 
     for path, text in generated_api_files().items():
         assert path.read_text() == text, f"{path.name} is out of date: run casewarden-openapi"
+
+
+def test_the_web_waits_longer_than_a_step_may_run():
+    """The step budget is one setting, CW_STEP_BUDGET_SECONDS: the service stops starting model calls at it and the
+    web app waits it plus a margin. Their defaults must agree, and the margin must be positive."""
+    from casewarden.config import REPO, STEP_BUDGET_SECONDS, settings
+
+    agent_ts = (REPO / "apps" / "web" / "lib" / "agent.ts").read_text()
+    web_default = re.search(r"export const STEP_BUDGET_SECONDS = (\d+);", agent_ts)
+    margin = re.search(r"export const MARGIN_SECONDS = (\d+);", agent_ts)
+    assert web_default and margin
+    assert int(web_default.group(1)) == STEP_BUDGET_SECONDS and int(margin.group(1)) > 0
+    assert 'setting("CW_STEP_BUDGET_SECONDS"' in agent_ts
+    assert settings().step_budget > 0

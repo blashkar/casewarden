@@ -16,6 +16,9 @@ import { confirmFacts, decide, handRunToPerson, retryRun } from "../../actions";
 
 export const dynamic = "force-dynamic";
 
+/** Answers that mean a step of the run is still under way, not that anything was refused. */
+const WORKING = new Set(["run_busy", "still_working"]);
+
 
 export default async function Run({
   params,
@@ -67,8 +70,8 @@ export default async function Run({
         <p data-testid="run-status">{status}</p>
         {run.case_id && <a href={`/cases/${run.case_id}`}>Open the case</a>}
       </section>
-      {refused === "run_busy" && <section>This run is still working; refresh in a moment.</section>}
-      {refused && refused !== "run_busy" && <section className="bad">Refused by the database: {refused}</section>}
+      {refused && WORKING.has(refused) && <section>This run is still working; refresh in a moment.</section>}
+      {refused && !WORKING.has(refused) && <section className="bad">Refused by the database: {refused}</section>}
       {retryable && (
         <section>
           <h2>Retry the run</h2>

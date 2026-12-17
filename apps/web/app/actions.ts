@@ -45,7 +45,9 @@ export async function logout(): Promise<void> {
   redirect("/");
 }
 
-export type AskState = { view?: RunView; answer?: Answer | null; error?: string };
+export type AskState = { view?: RunView; answer?: Answer | null; error?: string; note?: string };
+
+const STILL_WORKING = "still_working";
 
 export async function ask(_: AskState, form: FormData): Promise<AskState> {
   const user = await requireUser();
@@ -60,6 +62,9 @@ export async function ask(_: AskState, form: FormData): Promise<AskState> {
     });
     return { view: result, answer: result.answer };
   } catch (e) {
+    if (e instanceof AgentError && e.detail === STILL_WORKING) {
+      return { note: "This question is still being answered; ask again in a moment." };
+    }
     return { error: e instanceof AgentError ? e.detail : "the agent service is unavailable" };
   }
 }
@@ -71,8 +76,10 @@ export async function startComplaint(form: FormData): Promise<void> {
   try {
     run = await agent<RunView>(user, "/complaints", { method: "POST", body: { case_id: caseId } });
   } catch (e) {
-    // Another reply was started meanwhile: the case page links to it.
-    if (e instanceof AgentError && e.detail === "run_open") redirect(`/cases/${caseId}`);
+    // Another reply was started meanwhile, or this one is still starting: the case page links to it.
+    if (e instanceof AgentError && (e.detail === "run_open" || e.detail === STILL_WORKING)) {
+      redirect(`/cases/${caseId}`);
+    }
     throw e;
   }
   redirect(`/runs/${uuidOrThrow(run.run_id)}`);

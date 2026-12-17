@@ -17,6 +17,12 @@ the database schema or a retrieval config's hash.
   schema and the web app's types are generated from them (`casewarden-openapi`) into `apps/web/lib/api`, and a
   test fails when either is out of date.
 
+### Changed
+
+- **One time budget per step:** `CW_STEP_BUDGET_SECONDS` (default 300) bounds the model calls of a step, and the web
+  front end waits that long plus a margin, so it waits out any step still within its budget; if a wait still runs
+  out, the page says the run is still working, never that it was refused (ADR-0009).
+
 ## [0.2.0] - 2026-12-17
 
 Fixes to letters, run recovery and the dispatcher, with the database enforcing more of each rule itself.

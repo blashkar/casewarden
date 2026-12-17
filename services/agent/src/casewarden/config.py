@@ -31,6 +31,12 @@ def _load_dotenv(path: Path = REPO / ".env") -> None:
 _load_dotenv()
 
 
+# How long one request may spend running a step of a run, in seconds (docs/adr/0009-time-budgets.md): no model call
+# starts that could end later. The web app waits this long plus a margin (apps/web/lib/agent.ts), read from the same
+# CW_STEP_BUDGET_SECONDS; tests/test_guards.py keeps the two defaults equal.
+STEP_BUDGET_SECONDS = 300
+
+
 def _env(name: str, default: str | None = None) -> str:
     value = os.environ.get(name, default)
     if value is None:
@@ -50,6 +56,7 @@ class Settings:
     # A key of rerank.MODELS to rerank with, or empty for none. Needs the optional `rerank` dependency group and
     # the pinned model in the local cache; the Docker images have neither, so the stack runs without one.
     reranker: str | None = field(default_factory=lambda: _env("CW_RERANKER", "") or None)
+    step_budget: float = field(default_factory=lambda: float(_env("CW_STEP_BUDGET_SECONDS", str(STEP_BUDGET_SECONDS))))
 
     def dsn(self, role: str) -> str:
         """Connection string for one of the database roles: postgres (admin), cw_app, cw_checkpoint, cw_dispatch."""
