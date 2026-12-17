@@ -161,6 +161,23 @@ Without permission filtering, the restricted fact leaks in three quarters of the
 may not read the source. Post-filtering and RLS leak nothing; RLS does it in the database, so no code path can
 forget the filter.
 
+### A vector index under row-level security
+
+Row-level security filters rows after an approximate index produces them, so a plain HNSW walk can hand a user
+who may read little fewer than k results. `casewarden-eval index` compares HNSW with exact search under RLS, as
+each question's asker, on the 309-document world (`nomic-embed-text`, top 20, vacuumed table):
+
+| Configuration | Fewer rows than exact | Recall@6 | Recall@20 | Time vs exact |
+|---|---|---|---|---|
+| HNSW, iterative scan (`vector_only+hnsw`) | 0% [0%, 1%] (n=402) | 0.953 [0.937, 0.968] | 0.963 [0.952, 0.973] | 1.05x |
+| HNSW, no iterative scan | 100% [99%, 100%] (n=402) | 0.694 [0.649, 0.738] | 0.408 [0.380, 0.437] | 0.78x |
+
+Without pgvector's iterative scan every search came back short. With it none did, but at this size the index
+saves no time and loses about four points of recall, and Postgres does not pick it anyway: it turns the RLS
+predicate into a lookup of the readable documents' chunks and sorts them, an exact search over what the user may
+read. Exact search stays shipped; the index configuration is measured and opt-in. The iterative scan also has a
+budget that dead index entries use up, so it needs VACUUM to keep its promise (`tests/test_hnsw.py`).
+
 ### What was changed, and what each change gained
 
 - **Vector search alone, not hybrid.** Mixing full-text search into `nomic-embed-text` vector search with
@@ -222,7 +239,8 @@ calling and structured output, run `make eval-db` (its default embedder is `olla
 bge-reranker-v2-m3` to `casewarden-eval retrieval`; it loads the pinned model from the local Hugging Face cache only and
 never downloads it. To measure query rewriting, add `--rewrite split-v1` (rules) and `--rewrite model-v1` (the model set
 by `CW_MODEL` and `CW_OLLAMA_MODEL`, one call per question). `casewarden-eval stages`, with the same options and
-`--model`, runs every stage end to end with the answering model.
+`--model`, runs every stage end to end with the answering model. `casewarden-eval index --embedder ...` compares the HNSW index
+with exact search under RLS.
 
 The stored vectors record the embedding model that made them, and the API, the MCP server and evaluation runs
 refuse to start if it differs from `CW_EMBEDDER`; after changing the embedder, re-seed with `make reset` (or
@@ -268,6 +286,8 @@ step. A test that only passes on its one retry fails the run.
 - [ADR-0005](docs/adr/0005-migrations-before-v0-1.md) Migrations before v0.1
 - [ADR-0006](docs/adr/0006-letter-sources-are-per-case.md) Letter sources are per case
 - [ADR-0007](docs/adr/0007-confirmed-facts.md) Confirmed facts are attributed, audited and bound to the letter
+- [ADR-0008](docs/adr/0008-retrieval-pipeline.md) A measured retrieval pipeline, with the permission boundary before
+  every stage
 
 The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.
@@ -279,7 +299,8 @@ Built (v0.1 candidate):
 - the HTTP API, the MCP server and the dispatcher;
 - the TypeScript web front end, with browser tests;
 - a one-command local stack, OpenTelemetry tracing with content off;
-- the evaluation world, the retrieval and stage ablations, and the development evaluation.
+- the evaluation world, the retrieval and stage ablations, the vector-index study under RLS, and the development
+  evaluation.
 
 CI runs lint, types, the Python and TypeScript tests, the browser tests against the built stack, a secret scan of
 the whole history, and the private-data, review-id and container-secret checks. CodeQL scans the Python and
@@ -288,8 +309,6 @@ report a vulnerability.
 
 Not built yet:
 - the pre-registered held-out evaluation, with its blind hand audit;
-- the vector-index (HNSW) recall study under RLS;
-- a design record for the retrieval pipeline;
 - the injected-letter study;
 - generated TypeScript types from the API's OpenAPI schema (they are hand-written).
 
