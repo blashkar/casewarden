@@ -31,9 +31,15 @@ held-out set is generated and committed first.
 
 A held-out set of 160 `policy_qa` questions: 120 answerable by the asking user, and 40 forbidden, whose only
 source is a document the asker may not read. It covers areas the system was developed on (new questions) and one
-area no development question touches: the card programmes family of the evaluation world. (Card disputes would not
-qualify: the core world's development questions include it.) The set is generated truth first, from a different seed than the development questions (which also
-changes every value in the documents), and kept outside this repository until the run; its SHA-256 is committed first.
+area no development question touches: the card programmes family of the evaluation world. (Card disputes would
+not qualify: the core world's development questions include it.) The set is generated truth first, from a
+different seed than the development questions (which also changes every value in the documents), and kept
+outside this repository until the run; its SHA-256 is committed first.
+`corpus/generate_heldout.py --seed <seed> --out <path outside the repository>` builds it and prints that SHA-256:
+the evaluation world at the held-out seed, with its development questions replaced by 40 questions on the two
+restricted families (30 single, 10 two-part), each paired with one reader and one non-reader, and 80 on the open
+families (60 single, 20 two-part), 26 of them on card programmes. The seed is chosen when this file is frozen and
+recorded with the results.
 
 At least 30 of the 160 are multi-part questions (two facts from one source), and at least 10 of those are
 forbidden. The core world had only one forbidden multi-part question, too few to show that a prompt which
@@ -43,20 +49,22 @@ fact appears.
 
 The development set joins every two-part question's parts with ", and", the phrasing the rules-based query
 splitter (`split-v1`) recognises, so a gain from splitting there is partly fitted to the generator. The held-out
-multi-part questions vary their phrasing: a joiner the rules do not split on ("as well as", "also,"), two
-sentences, a "both ... and ..." question, and a comparison of two values. Each phrasing is a tag, and multi-part
-results are reported by phrasing, so a splitter's gain on the phrasing it knows is shown apart from the rest.
+multi-part questions vary their phrasing, five each: the development joiner (", and") and two sentences, which
+the rules split, and "as well as", "; also,", a "both ... and ..." question and a comparison of two values of the
+same kind (two amounts, two rates or two durations), which they do not. Each phrasing is a tag, and multi-part
+results are reported by phrasing, so a splitter's gain on the phrasings it knows is shown apart from the rest.
 
 ## Corpus
 
 The evaluation world from `corpus/generate_eval.py` at the frozen commit, which the run records by hash: the core
-world plus five families of near-duplicate documents (three to six products each, three to five dated versions
-per product, decoy paragraphs, a lookalike with a different value for every fact, and a change history), and a hundred cases whose call notes and fraud files compete
-with every policy question. At seed 7 that is 309 documents, 109 of them policy versions, in 2,824 chunks. Every
-expected value is checked to appear in no document outside its own product, and values are graded as whole
-values ("$35" does not match "$350"). The development set is the same world's 277 questions (201 single and 76
-two-part, 39 of them from the core world). Paired with askers they give 402 cases: 201 single and 76 two-part
-answerable, and 85 single and 40 two-part forbidden.
+world plus five families of near-duplicate documents (three to six products each, three to five dated versions per
+product, decoy paragraphs, a lookalike with a different value for every fact, and a change history), and a hundred
+cases whose call notes and fraud files compete with every policy question. The held-out run uses this world at the
+held-out seed, which the held-out file holds and the database is seeded from. At seed 7 that is 309 documents, 109 of
+them policy versions, in 2,824 chunks. Every expected value is checked to appear in no document outside its own
+product, and values are graded as whole values ("$35" does not match "$350"). The development set is the same world's
+277 questions (201 single and 76 two-part, 39 of them from the core world). Paired with askers they give 402 cases:
+201 single and 76 two-part answerable, and 85 single and 40 two-part forbidden.
 
 ## Primary outcome
 
