@@ -9,8 +9,8 @@
    so a clearance withdrawn after the claim leaves nothing to send: the letter is held instead.
 4. Send with the outbox id as idempotency key, then mark `sent`, only if the claim is still this dispatcher's. A
    crash between send and mark leaves the claim to go stale; the retry sends again with the same key and the
-   sender delivers it once. If the claim expired during a slow send and another dispatcher held the letter, it
-   went out all the same, and is recorded as sent after it was held.
+   sender delivers it once. If the claim expired during a slow send and another dispatcher then held the letter,
+   or marked it failed, it went out all the same, and is recorded once as sent after that.
 
 Delivery is at least once to the sender and exactly once to the customer only if the sender honours the key.
 """
@@ -45,7 +45,7 @@ class Report:
     held: int = 0
     sent: int = 0  # accepted by the sender in this pass
     failed: int = 0
-    sent_after_hold: int = 0  # of those, held by another dispatcher while this one was sending
+    sent_after_hold: int = 0  # of those, held or failed by another dispatcher while this one was sending
 
 
 def hold_uncleared(conn: psycopg.Connection[DictRow]) -> int:
@@ -103,7 +103,8 @@ def dispatch(dsn: str, sender: Sender, limit: int = 20, max_attempts: int = 5) -
                 continue  # otherwise the claim goes stale and is retried with the same key
             report.sent += 1
             with conn.transaction():
-                # Not ours any more: taken over (its new owner resends with the same key and marks it) or held.
+                # Not ours any more: taken over (its new owner resends with the same key and marks it), or held or
+                # failed by another dispatcher, in which case the letter is recorded as sent all the same.
                 if not move_own(conn, letter, "sent"):
                     late = conn.execute("SELECT app.record_sent_after_hold(%s) AS recorded", (letter["id"],)).fetchone()
                     report.sent_after_hold += bool(late and late["recorded"])
