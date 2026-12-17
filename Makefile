@@ -80,8 +80,8 @@ web:
 
 # The UX regression suite, inside the pinned Playwright image on the stack's network (make up first). It reseeds
 # the stack and starts the agent-down web service used by the outage test. E2E_ARGS passes extra options.
-PLAYWRIGHT_IMAGE := mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
-E2E_ENV = -e CI -e POSTGRES_PASSWORD -e CW_WEB_SESSION_SECRET -e CW_WEB_URL=http://web:3000 \
+PLAYWRIGHT_IMAGE := mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
+E2E_ENV = -e CI -e POSTGRES_PASSWORD -e CW_WEB_SESSION_SECRET -e CW_WEB_URL=http://web-app:3000 \
 	-e CW_WEB_DOWN_URL=http://web-agent-down:3000 -e CW_E2E_DB_HOST=db -e CW_E2E_DB_PORT=5432
 
 e2e:
