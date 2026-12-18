@@ -95,6 +95,8 @@ jobs:
       CW_TOKEN_SECRET: ci-only-token-secret-not-used-anywhere-else
       CW_WEB_SESSION_SECRET: ci-only-web-session-secret-not-used-elsewhere
       CW_DEMO_LOGIN: "1"
+      # The browser suite acts quickly as a few users; it runs with a limit it cannot reach, set here, not by luck.
+      CW_RATE_LIMIT: "10000"
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

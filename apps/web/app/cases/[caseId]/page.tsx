@@ -19,9 +19,9 @@ export default async function Case({
   searchParams,
 }: {
   params: Promise<{ caseId: string }>;
-  searchParams: Promise<{ busy?: string }>;
+  searchParams: Promise<{ busy?: string; limited?: string }>;
 }) {
-  const { busy } = await searchParams;
+  const { busy, limited } = await searchParams;
   const user = await currentUser();
   if (!user) redirect("/");
   let detail: CaseDetail;
@@ -46,6 +46,7 @@ export default async function Case({
         <p className="muted">Case opened {formatDate(detail.opened_on)}</p>
         <Complaint detail={detail} />
         {busy && <p>The service is busy; try again in a moment. Nothing was changed.</p>}
+        {limited && <p>You are making requests faster than allowed; wait a minute and try again.</p>}
         {openRun ? (
           <p>
             <a href={`/runs/${openRun.id}`}>Continue the open run</a>

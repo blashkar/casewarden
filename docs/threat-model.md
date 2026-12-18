@@ -56,6 +56,7 @@ The rules the design exists to keep. Code comments, migrations and tests cite th
 | A client claims to be someone else | Identity only from a 60-second signed token; no request field names a user or thread | `test_bad_tokens_are_refused`, `test_there_is_no_way_to_pass_a_thread_id_or_user`, MCP tests |
 | Text leaves the service unrecorded | A `read` audit row per document returned, with channel; guard tests force every new route and tool to be classified | `test_every_route_is_classified`, `test_every_tool_is_classified` |
 | The app forges an audit event: a system event (a letter held, failed or sent late) or a row in another user's name | The app role may insert only `read` rows with itself as actor; facts changes and dispatcher events are written by definer triggers and functions | `test_the_app_writes_only_its_own_reads_to_the_audit` |
+| One user, by mistake or by script, takes the model for everyone | Per-user limit on every model-calling action (API and MCP), counted in the database for the token's user and checked before anything else; `429` with `Retry-After`; a handoff is never limited (ADR-0010) | `tests/test_rate_limits.py`, `test_mcp_tools_share_the_users_rate_limit` |
 | A pooled connection carries one user's identity to the next | Identity set per transaction; pool resets session state | `test_session_identity_does_not_survive_the_pool` + control |
 | Secrets or personal data reach the public repo | gitleaks and a private-data check in the commit hook and CI | `scripts/check-private-test.sh` |
 
@@ -159,8 +160,10 @@ show here.
   database admin and owner passwords; the API and MCP get only the app and checkpointer passwords and the token
   secret; the web front end gets no database password (`scripts/check-compose-secrets.sh`, run in CI). They are
   plain environment variables, not a secrets manager.
-- **No rate limiting or denial-of-service protection** on the API, the MCP server or model calls. Everything binds
-  to localhost today; a deployment would need limits per user and per client in front of the service.
+- **Flooding without a valid token, and denial of service in general.** Each user's model-calling actions are
+  limited per window, across the API and the MCP server (ADR-0010), but requests without a valid token are only
+  refused, not limited, and cheap routes (reading runs and cases) are not limited at all. Everything binds to
+  localhost today; a deployment would limit traffic by client in front of the service.
 - **Delivery is at least once.** The dispatcher may hand the same letter to the sender twice (a crash between
   sending and marking it sent). Exactly-once delivery to the customer depends on the sender honouring the
   idempotency key, the outbox id; the fake sender in the tests does.

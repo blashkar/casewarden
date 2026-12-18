@@ -75,10 +75,13 @@ export default async function Run({
       </section>
       {refused && WORKING.has(refused) && <section>This run is still working; refresh in a moment.</section>}
       {refused === "at_capacity" && <section>The service is busy; try again in a moment. Nothing was changed.</section>}
+      {refused === "rate_limited" && (
+        <section>You are making requests faster than allowed; wait a minute and try again. Nothing was changed.</section>
+      )}
       {refused === "already_decided" && (
         <section>You have already decided on this draft; that decision stands. Nothing was changed.</section>
       )}
-      {refused && !WORKING.has(refused) && !["at_capacity", "already_decided"].includes(refused) && (
+      {refused && !WORKING.has(refused) && !["at_capacity", "already_decided", "rate_limited"].includes(refused) && (
         <section className="bad">Refused by the database: {refused}</section>
       )}
       {retryable && (

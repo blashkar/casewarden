@@ -117,3 +117,29 @@ def test_an_absurd_date_is_refused(server, users, as_of):
 def test_every_tool_is_classified(server):
     """Guard: every MCP tool returns document text, so each must audit; a new tool fails here until reviewed."""
     assert {t.name for t in asyncio.run(server.list_tools())} == {"search_policies", "ask_policy_question"}
+
+
+def test_mcp_tools_share_the_users_rate_limit(db, fresh, users):
+    """Search and questions through MCP count against the same per-user budget as the API."""
+    from casewarden.service import RateLimit, RateLimited
+
+    checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
+    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(2, 3600)), SECRET)
+    as_of = str(date(2026, 5, 1))
+    call_as(limited, users["sam"], "search_policies", {"query": "overdraft fee", "as_of": as_of})
+    call_as(limited, users["sam"], "ask_policy_question", {"question": "What is the overdraft fee?", "as_of": as_of})
+    with pytest.raises(Exception) as e:
+        call_as(limited, users["sam"], "search_policies", {"query": "overdraft fee", "as_of": as_of})
+    assert isinstance(e.value.__cause__, RateLimited) and e.value.__cause__.retry_after >= 1
+
+
+def test_a_tool_refuses_a_token_for_an_unknown_user(db, fresh):
+    from casewarden.service import RateLimit, UnknownUser
+
+    checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
+    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(30, 3600)), SECRET)
+    with pytest.raises(Exception) as e:
+        call_as(
+            limited, "00000000-0000-4000-8000-00000000dead", "search_policies", {"query": "fee", "as_of": "2026-05-01"}
+        )
+    assert isinstance(e.value.__cause__, UnknownUser)

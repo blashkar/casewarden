@@ -19,6 +19,9 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Per-user rate limits:** each user may make `CW_RATE_LIMIT` model-calling actions (questions, complaint steps,
+  retries and MCP tools) per `CW_RATE_WINDOW_SECONDS` (default 30 per 60), across the API and the MCP server;
+  beyond that the service answers `429` with `Retry-After`. Handing a run to a person is never limited (ADR-0010).
 - **Steps run in the background:** starting a complaint, confirming facts, deciding and retrying answer `202` once
   their own writes are committed; the step runs on a bounded pool (`CW_STEP_WORKERS`) as the same user, holding the
   run's lock, and the run page follows `GET /runs/{id}` (`in_progress`) until the run pauses, stops or ends. A full
