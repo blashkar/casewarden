@@ -50,6 +50,10 @@ def _display_text(title: str, text: str | None) -> str | None:
 CLOSED = ("done", "needs_human", "failed")
 
 
+def _checkpoint_id(snapshot: Any) -> str | None:
+    return snapshot.config.get("configurable", {}).get("checkpoint_id") if snapshot.config else None
+
+
 def _waiting_for(snapshot: Any) -> Pause | None:
     """The kind of pause a run is at ("confirm_facts" or "approve"), or None if it is not paused."""
     return next((i.value.get("kind") for t in snapshot.tasks for i in t.interrupts), None)
@@ -413,10 +417,8 @@ class Service:
 
     def status(self, user_id: str, run_id: str) -> RunView:
         """The run's state as the caller may see it; reads no document text."""
-        run = self._run(user_id, run_id)
-        snapshot = self._snapshot(run)
+        run, snapshot, in_progress = self._settled(user_id, run_id)
         v = snapshot.values
-        in_progress = self.db.run_in_progress(run_id)
         waiting_for = None if run["status"] in CLOSED or in_progress else _waiting_for(snapshot)
         # A step under way holds the run's lock: the run is running whatever its checkpoint says. Otherwise a run is
         # waiting exactly while its checkpoint is paused for a person; a run recorded as waiting that is not paused
@@ -446,6 +448,21 @@ class Service:
                 ).fetchone()
             view.your_decision = row["decision"] if row else None
         return view
+
+    def _settled(self, user_id: str, run_id: str) -> tuple[dict[str, Any], Any, bool]:
+        """The run, its checkpoint, and whether a step is under way, read so that they agree. The lock is read before
+        and after the run and its checkpoint, so a step that starts or ends meanwhile reads as in progress. When
+        neither read finds a step, the checkpoint is read once more: an unchanged checkpoint means no step ran in
+        between, so what was read is where the run rests; a changed one is read again."""
+        for _ in range(3):
+            before = self.db.run_in_progress(run_id)
+            run = self._run(user_id, run_id)
+            snapshot = self._snapshot(run)
+            if before or self.db.run_in_progress(run_id):
+                return run, snapshot, True
+            if _checkpoint_id(self._snapshot(run)) == _checkpoint_id(snapshot):
+                return run, snapshot, False
+        return run, snapshot, True  # still moving: report it in progress, and the page asks again
 
     def recover(self, user_id: str, run_id: str) -> RunView:
         """Retry a run's current step from its last checkpoint, as `user_id`: a run that stopped on an error, or
