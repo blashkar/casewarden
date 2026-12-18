@@ -61,9 +61,9 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
 - A step whose model calls need more than the budget ends without them, and a person picks the run up or the
   officer retries; a slower model needs a larger budget, set once.
 - Tests: an action answers `202` with its writes committed and the step finishes in the background; a second action
-  during a step answers `run_busy`; a full service answers `503` and writes nothing; a step whose process dies
-  leaves a retryable run; a complaint or question run whose first step never started is started by a retry, with
-  one run for the case; a finished run is not retried; after an interrupted resume, the same decision queues the letter once, a different one is
-  refused with nothing queued, and a handoff closes the run with nothing queued; a worker and the run lock are
-  released when taking the lock fails or the executor refuses the step; a call that could not end
-  before the deadline is not started; the budget defaults agree; the browser flows pass unchanged.
+  during a step answers `run_busy`; a full service answers `503` and writes nothing; a step whose process dies leaves
+  a retryable run; a complaint or question run whose first step never started is started by a retry, with one run for
+  the case; a finished run is not retried; after an interrupted resume, the same decision queues the letter once, a
+  different one is refused with nothing queued, and a handoff closes the run with nothing queued; a worker and the
+  run lock are released when taking the lock fails or the executor refuses the step; a call that could not end before
+  the deadline is not started; the budget defaults agree; the browser flows pass unchanged.
