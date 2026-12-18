@@ -398,10 +398,11 @@ def test_control_without_the_lock_a_rejected_letter_is_queued(db, users, maria_d
     assert not blocked and result == "queued"
 
 
-def test_finished_run_cannot_be_reopened(db, users, maria_draft):
+@pytest.mark.parametrize("closed", ["done", "needs_human"])
+def test_a_closed_run_cannot_be_reopened(db, users, maria_draft, closed):
     m = maria_draft
     with db.as_user(users["sam"]) as conn:
-        conn.execute("UPDATE app.runs SET status = 'done' WHERE id = %s", (m["run"],))
+        conn.execute("UPDATE app.runs SET status = %s WHERE id = %s", (closed, m["run"]))
     with pytest.raises(psycopg.errors.CheckViolation), db.as_user(users["sam"]) as conn:
         conn.execute("UPDATE app.runs SET status = 'running' WHERE id = %s", (m["run"],))
 

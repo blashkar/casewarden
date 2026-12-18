@@ -234,6 +234,15 @@ class Service:
             self._lock(step, run_id)
             yield step
 
+    @contextmanager
+    def _locked(self, user_id: str, run_id: str, background: bool = False) -> Iterator[tuple[_Step, dict[str, Any]]]:
+        """An existing run, held for one action. It is read under the caller's permissions before the lock, so a run
+        they may not see is not found rather than busy, and read again once the lock is held: every check, and the
+        step, see the run as it is now, never as it was before another action (a handoff, say) committed."""
+        self._run(user_id, run_id)
+        with self._step(run_id, background) as step:
+            yield step, self._run(user_id, run_id)
+
     def _go(self, user_id: str, run: dict[str, Any], payload: Any, step: _Step) -> RunView:
         """Run the run's next segment as `user_id`: in the background if this service has workers, keeping the run
         lock until it ends, and returning at once with the run running; otherwise here, returning where it ended."""
@@ -403,8 +412,7 @@ class Service:
     def recover(self, user_id: str, run_id: str) -> RunView:
         """Retry a run's current step from its last checkpoint, as `user_id`: a run that stopped on an error, or
         whose process ended mid-step. Steps with effects find their stored rows, so nothing is written twice."""
-        run = self._run(user_id, run_id)  # first, so a run the caller may not see is never reported busy
-        with self._step(run_id, background=True) as step:
+        with self._locked(user_id, run_id, background=True) as (step, run):
             if run["status"] in CLOSED:
                 raise WrongState(str(run["id"]))
             snapshot = self._snapshot(run)
@@ -427,8 +435,7 @@ class Service:
     def hand_to_person(self, user_id: str, run_id: str) -> RunView:
         """Close an open run as `needs_human`, as `user_id`: a run whose step keeps failing, or a draft an
         officer abandons. The database moves it and audits who did. Not while a step of the run is running."""
-        run = self._run(user_id, run_id)
-        with self._step(run_id):
+        with self._locked(user_id, run_id) as (_, run):
             with self.db.as_user(user_id) as conn:
                 row = conn.execute("SELECT app.hand_run_to_person(%s) AS moved", (run_id,)).fetchone()
             if not (row and row["moved"]):  # already closed
@@ -503,8 +510,7 @@ class Service:
         """Write the confirmed facts as the officer, then resume the run. The facts are committed before the run
         resumes: if a later step fails, the run is stopped there with the facts confirmed, and a retry continues
         from that step."""
-        run = self._run(user_id, run_id)
-        with self._step(run_id, background=True) as step:
+        with self._locked(user_id, run_id, background=True) as (step, run):
             self._expect_pause(run, "confirm_facts")
             with self.db.as_user(user_id) as conn:
                 n = conn.execute(
@@ -521,8 +527,7 @@ class Service:
         before the run resumed) resumes the run with it, and a different one is refused with AlreadyDecided, with
         nothing written or resumed. To stop a letter that is approved but not yet queued, hand the run to a
         person."""
-        run = self._run(user_id, run_id)
-        with self._step(run_id, background=True) as step:
+        with self._locked(user_id, run_id, background=True) as (step, run):
             self._expect_pause(run, "approve")
             with self.db.as_user(user_id) as conn:
                 draft = conn.execute(
