@@ -263,3 +263,55 @@ def test_a_finished_run_still_cannot_be_retried(db, fresh, users, maria):
     assert settle(client, run_id, users["priya"])["outcome"] == "queued"
     r = client.post(f"/runs/{run_id}/retry", headers=auth(users["priya"]))
     assert r.status_code == 409 and r.json() == {"detail": "wrong_state"}
+
+
+def handed_off_after_the_first_read(client, db, user):
+    """Make the next action see the run before a handoff by someone else commits, and take the lock after it: the
+    handoff runs right after the action's first read of the run."""
+    service = client.service
+    other = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")))
+    real, reads = service._run, []
+
+    def run_then_handoff(user_id, run_id):
+        row = real(user_id, run_id)
+        reads.append(run_id)
+        if len(reads) == 1:
+            other.hand_to_person(user, run_id)
+        return row
+
+    return run_then_handoff
+
+
+def counts(admin, run_id) -> tuple[int, int, int]:
+    one = (
+        "SELECT (SELECT count(*) FROM app.drafts WHERE run_id = %s) AS d, "
+        "(SELECT count(*) FROM app.approvals a JOIN app.drafts x ON x.id = a.draft_id WHERE x.run_id = %s) AS a, "
+        "(SELECT count(*) FROM app.outbox WHERE run_id = %s) AS o"
+    )
+    row = admin.execute(one, (run_id, run_id, run_id)).fetchone()
+    return row["d"], row["a"], row["o"]
+
+
+@pytest.mark.parametrize("action", ["retry", "facts", "decision"])
+def test_a_run_handed_to_a_person_meanwhile_is_not_reopened(db, fresh, users, maria, admin, monkeypatch, action):
+    fault = None
+    if action == "retry":  # a stopped run, which Retry would otherwise continue
+
+        def fault(p):
+            if p == "model_cited:before":
+                raise RuntimeError("step failed")
+
+    client = client_with(db, fault=fault)
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    settle(client, run_id, users["sam"])
+    if action != "facts":
+        client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"]))
+        settle(client, run_id, users["sam"])
+    before = counts(admin, run_id)
+    actor = users["priya"] if action == "decision" else users["sam"]
+    monkeypatch.setattr(client.service, "_run", handed_off_after_the_first_read(client, db, users["sam"]))
+    body = {"facts": FACTS, "decision": {"decision": "approve"}}.get(action)
+    r = client.post(f"/runs/{run_id}/{action}", json=body, headers=auth(actor))
+    assert r.status_code == 409 and r.json() == {"detail": "wrong_state"}
+    row = admin.execute("SELECT status FROM app.runs WHERE id = %s", (run_id,)).fetchone()
+    assert row["status"] == "needs_human" and counts(admin, run_id) == before
