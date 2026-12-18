@@ -44,7 +44,7 @@ def eventually_ready(client, within: float = 10.0) -> bool:
     """Ready within `within` seconds, while liveness answers 200 throughout."""
     end = time.monotonic() + within
     while time.monotonic() < end:
-        status, _, live = probe(client)
+        status, _, live = answers(client)
         assert live == 200
         if status == 200:
             return True
@@ -52,13 +52,13 @@ def eventually_ready(client, within: float = 10.0) -> bool:
     return False
 
 
-def probe(client) -> tuple[int, dict, int]:
+def answers(client) -> tuple[int, dict, int]:
     ready = client.get("/ready")
     return ready.status_code, ready.json(), client.get("/health").status_code
 
 
 def test_a_ready_service_answers_200(db, seeded):
-    assert probe(TestClient(create_app(service_with(db), SECRET))) == (200, {"status": "ready"}, 200)
+    assert answers(TestClient(create_app(service_with(db), SECRET))) == (200, {"status": "ready"}, 200)
 
 
 @pytest.mark.parametrize("code", ["database", "checkpointer"])
@@ -73,12 +73,12 @@ def test_a_failed_check_answers_503_with_its_code_and_liveness_stays_up(db, seed
             service.readiness.checkpointer.conn, "connection", lambda timeout: (_ for _ in ()).throw(PoolTimeout("x"))
         )
     client = TestClient(create_app(service, SECRET))
-    assert probe(client) == (503, {"detail": "not_ready", "code": code}, 200)
+    assert answers(client) == (503, {"detail": "not_ready", "code": code}, 200)
 
 
 def test_vectors_from_another_embedder_answer_503(db, seeded):
     client = TestClient(create_app(service_with(db, OtherEmbedder()), SECRET))
-    assert probe(client) == (503, {"detail": "not_ready", "code": "embedder_mismatch"}, 200)
+    assert answers(client) == (503, {"detail": "not_ready", "code": "embedder_mismatch"}, 200)
 
 
 def test_the_service_is_ready_again_when_the_database_is_back_without_a_restart(db, seeded, monkeypatch):
@@ -93,8 +93,8 @@ def test_the_service_is_ready_again_when_the_database_is_back_without_a_restart(
         return real(timeout=timeout)
 
     monkeypatch.setattr(service.db, "embed_models", down_once)
-    assert probe(client)[:2] == (503, {"detail": "not_ready", "code": "database"})
-    assert probe(client)[:2] == (200, {"status": "ready"})
+    assert answers(client)[:2] == (503, {"detail": "not_ready", "code": "database"})
+    assert answers(client)[:2] == (200, {"status": "ready"})
 
 
 def test_connections_the_server_dropped_are_replaced(db, seeded, admin):
