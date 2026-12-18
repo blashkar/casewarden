@@ -42,7 +42,9 @@ def client_with(db, workers=2, fault=None) -> TestClient:
         fault,
         step_workers=workers,
     )
-    return TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, SECRET))
+    client.service = service  # type: ignore[attr-defined]  # for tests that reach into the worker pool
+    return client
 
 
 def settle(client, run_id, user, wait=10.0) -> dict:
@@ -131,22 +133,83 @@ def test_a_step_that_dies_leaves_the_run_running_and_retryable(db, fresh, users,
     assert settle(client, run_id, users["sam"])["waiting_for"] == "approve"
 
 
-def test_deciding_again_after_an_interrupted_resume_counts_the_decision_once(db, fresh, users, maria, admin):
-    """The approval was recorded, but the step never ran: the same decision again resumes the run, and one
-    approval stands."""
-    client = client_with(db)
+def paused_with_a_recorded_approval(client, db, users, maria, admin) -> tuple[str, dict]:
+    """A run at the approval pause whose manager's approval is recorded but was never acted on, as when the service
+    stops between committing the approval and resuming the run."""
+    from test_approvals import approve as record_approval
+
     run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
     settle(client, run_id, users["sam"])
     client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"]))
     settle(client, run_id, users["sam"])
     draft = admin.execute("SELECT id, sha256 FROM app.drafts WHERE run_id = %s", (run_id,)).fetchone()
-    from test_approvals import approve
+    record_approval(db, users["priya"], draft["id"], maria["id"], draft["sha256"])
+    return run_id, draft
 
-    approve(db, users["priya"], draft["id"], maria["id"], draft["sha256"])
-    assert (
-        client.post(f"/runs/{run_id}/decision", json={"decision": "approve"}, headers=auth(users["priya"])).status_code
-        == 202
-    )
+
+def outbox(admin, run_id) -> int:
+    return admin.execute("SELECT count(*) AS n FROM app.outbox WHERE run_id = %s", (run_id,)).fetchone()["n"]
+
+
+def test_the_same_decision_again_resumes_the_run_and_counts_once(db, fresh, users, maria, admin):
+    client = client_with(db)
+    run_id, draft = paused_with_a_recorded_approval(client, db, users, maria, admin)
+    view = client.get(f"/runs/{run_id}", headers=auth(users["priya"])).json()
+    assert (view["waiting_for"], view["your_decision"]) == ("approve", "approve")
+    assert approve(client, run_id, users["priya"]) == 202
     assert settle(client, run_id, users["priya"])["outcome"] == "queued"
     n = admin.execute("SELECT count(*) AS n FROM app.approvals WHERE draft_id = %s", (draft["id"],)).fetchone()["n"]
-    assert n == 1
+    assert (n, outbox(admin, run_id)) == (1, 1)
+
+
+def test_a_different_decision_is_refused_and_never_resumes_the_run(db, fresh, users, maria, admin):
+    """The recorded approval is not overturned by a later Reject, and a Reject never queues the letter."""
+    client = client_with(db)
+    run_id, _ = paused_with_a_recorded_approval(client, db, users, maria, admin)
+    r = client.post(f"/runs/{run_id}/decision", json={"decision": "reject"}, headers=auth(users["priya"]))
+    assert r.status_code == 409 and r.json() == {"detail": "already_decided", "decision": "approve"}
+    view = settle(client, run_id, users["priya"])
+    assert (view["status"], view["waiting_for"], outbox(admin, run_id)) == ("waiting", "approve", 0)
+
+
+def test_a_recorded_approval_can_still_be_stopped_by_handing_the_run_to_a_person(db, fresh, users, maria, admin):
+    client = client_with(db)
+    run_id, _ = paused_with_a_recorded_approval(client, db, users, maria, admin)
+    handed = client.post(f"/runs/{run_id}/handoff", headers=auth(users["priya"])).json()
+    assert handed["status"] == "needs_human" and outbox(admin, run_id) == 0
+    assert approve(client, run_id, users["priya"]) == 409 and outbox(admin, run_id) == 0
+
+
+def test_a_failure_taking_the_lock_releases_the_worker(db, fresh, users, maria, monkeypatch):
+    """With one worker, an error between reserving it and starting the step leaves it free for the next action."""
+    client = client_with(db, workers=1)
+    service = client.service
+    real, calls = service.db.try_lock_run, []
+
+    def failing_once(run_id):
+        calls.append(run_id)
+        if len(calls) == 1:
+            raise TimeoutError("no lock connection free")
+        return real(run_id)
+
+    monkeypatch.setattr(service.db, "try_lock_run", failing_once)
+    with pytest.raises(TimeoutError):
+        client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"]))
+    r = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"]))
+    assert r.status_code == 202 and settle(client, r.json()["run_id"], users["sam"])["waiting_for"] == "confirm_facts"
+
+
+def test_a_step_the_executor_refuses_releases_the_worker_and_the_lock(db, fresh, users, maria, monkeypatch):
+    client = client_with(db, workers=1)
+    service = client.service
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    settle(client, run_id, users["sam"])
+    real = service._pool.submit
+    monkeypatch.setattr(service._pool, "submit", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("shut down")))
+    with pytest.raises(RuntimeError):
+        client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"]))
+    monkeypatch.setattr(service._pool, "submit", real)
+    view = client.get(f"/runs/{run_id}", headers=auth(users["sam"])).json()
+    assert (view["in_progress"], view["waiting_for"]) == (False, "confirm_facts")
+    assert client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"])).status_code == 202
+    assert settle(client, run_id, users["sam"])["waiting_for"] == "approve"

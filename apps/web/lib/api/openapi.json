@@ -418,7 +418,7 @@
         "type": "object"
       },
       "Problem": {
-        "description": "Every error body: a code in `detail`, and for some codes the run, the step's stop code or the database rule\nthat refused the request. Never document text.",
+        "description": "Every error body: a code in `detail`, and for some codes the run, the step's stop code, the database rule\nthat refused the request, or the decision already recorded. Never document text.",
         "properties": {
           "code": {
             "anyOf": [
@@ -430,6 +430,17 @@
               }
             ],
             "title": "Code"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
           },
           "detail": {
             "title": "Detail",
@@ -719,6 +730,21 @@
               }
             ],
             "title": "Waiting For"
+          },
+          "your_decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "reject"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Your Decision"
           }
         },
         "required": [
@@ -729,7 +755,8 @@
           "verify_result",
           "stop_code",
           "in_progress",
-          "case_id"
+          "case_id",
+          "your_decision"
         ],
         "title": "RunStatusView",
         "type": "object"

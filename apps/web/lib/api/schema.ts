@@ -84,6 +84,7 @@ export type Problem = {
   code?: string | null;
   run_id?: string | null;
   rule?: string | null;
+  decision?: string | null;
 };
 
 export type ProposedFacts = {
@@ -117,6 +118,7 @@ export type RunStatusView = {
   stop_code: string | null;
   in_progress: boolean;
   case_id: string | null;
+  your_decision: "approve" | "reject" | null;
 };
 
 export type RunView = {

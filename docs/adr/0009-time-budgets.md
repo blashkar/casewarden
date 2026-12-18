@@ -25,8 +25,10 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   under way.
 - **A restart loses no action.** A process that dies mid-step takes its lock with it: the run stays `running`, not
   in progress, and can be retried; steps with effects find their stored rows (ADR-0003). An action whose step never
-  started is simply sent again: facts are rewritten, and a decision the approver already recorded on the draft
-  stands, so it resumes the run without a second approval.
+  started is sent again: facts are rewritten, and a decision is recorded once per approver and draft. The run page
+  then shows the decision already recorded with a single Continue, which resumes the run with it; a different
+  decision is refused (`409 already_decided`, with the recorded one), writing and resuming nothing, so a control
+  never does the opposite of what was clicked. A manager who no longer wants the letter hands the run to a person.
 - **One budget per step.** `CW_STEP_BUDGET_SECONDS` (default 300) bounds the model calls of a step: each segment
   carries a deadline, and `ModelCall` starts no attempt whose call timeout would run past it; the call fails as
   `out_of_time`, which every node handles as a model failure (an abstention, an unproposed fact, or a letter handed
@@ -58,5 +60,7 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   officer retries; a slower model needs a larger budget, set once.
 - Tests: an action answers `202` with its writes committed and the step finishes in the background; a second action
   during a step answers `run_busy`; a full service answers `503` and writes nothing; a step whose process dies
-  leaves a retryable run; deciding again after an interrupted resume counts one approval; a call that could not end
+  leaves a retryable run; after an interrupted resume, the same decision queues the letter once, a different one is
+  refused with nothing queued, and a handoff closes the run with nothing queued; a worker and the run lock are
+  released when taking the lock fails or the executor refuses the step; a call that could not end
   before the deadline is not started; the budget defaults agree; the browser flows pass unchanged.

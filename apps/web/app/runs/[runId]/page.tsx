@@ -75,7 +75,10 @@ export default async function Run({
       </section>
       {refused && WORKING.has(refused) && <section>This run is still working; refresh in a moment.</section>}
       {refused === "at_capacity" && <section>The service is busy; try again in a moment. Nothing was changed.</section>}
-      {refused && !WORKING.has(refused) && refused !== "at_capacity" && (
+      {refused === "already_decided" && (
+        <section>You have already decided on this draft; that decision stands. Nothing was changed.</section>
+      )}
+      {refused && !WORKING.has(refused) && !["at_capacity", "already_decided"].includes(refused) && (
         <section className="bad">Refused by the database: {refused}</section>
       )}
       {retryable && (
@@ -128,11 +131,20 @@ export default async function Run({
           <h2>Draft letter, version {draft.version}</h2>
           <pre>{draft.body}</pre>
           <p className="muted">Hash <span data-dynamic>{draft.sha256.slice(0, 12)}</span>. A manager who is not the author approves this exact text.</p>
-          {run.waiting_for === "approve" && <form action={decide} className="row">
+          {run.waiting_for === "approve" && !run.your_decision && <form action={decide} className="row">
             <input type="hidden" name="run_id" value={runId} />
             <button name="decision" value="approve">Approve and queue</button>
             <button name="decision" value="reject" className="secondary">Reject</button>
           </form>}
+          {run.waiting_for === "approve" && run.your_decision && (
+            <form action={decide}>
+              <p>
+                You {run.your_decision === "approve" ? "approved" : "rejected"} this draft; the run had not continued.
+              </p>
+              <input type="hidden" name="run_id" value={runId} />
+              <button name="decision" value={run.your_decision}>Continue</button>
+            </form>
+          )}
           {run.waiting_for && <HandOff runId={runId} />}
         </section>
       )}

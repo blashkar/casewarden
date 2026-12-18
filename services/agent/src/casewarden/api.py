@@ -30,7 +30,7 @@ from .config import REPO, settings
 from .db import Database
 from .embed import check_embedder, make_embedder
 from .models import make_model
-from .service import AtCapacity, NotFound, RunBusy, RunOpen, RunStopped, RunView, Service, WrongState
+from .service import AlreadyDecided, AtCapacity, NotFound, RunBusy, RunOpen, RunStopped, RunView, Service, WrongState
 
 AUDIENCE = "agent"
 # Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
@@ -157,6 +157,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     def open_run(_: Request, e: RunOpen) -> JSONResponse:
         return JSONResponse({"detail": "run_open", "run_id": e.run_id}, 409)
 
+    @app.exception_handler(AlreadyDecided)
+    def already_decided(_: Request, e: AlreadyDecided) -> JSONResponse:
+        return JSONResponse({"detail": "already_decided", "decision": e.decision}, 409)
+
     @app.exception_handler(AtCapacity)
     def at_capacity(_: Request, __: AtCapacity) -> JSONResponse:
         # Nothing was written; the same request can simply be sent again.
@@ -239,7 +243,7 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.get("/runs/{run_id}")
     def run_status(run_id: UUID, uid: User) -> out.RunStatusView:
         v = service.status(uid, str(run_id))
-        return out.RunStatusView(**view(v).model_dump(), case_id=v.case_id)
+        return out.RunStatusView(**view(v).model_dump(), case_id=v.case_id, your_decision=v.your_decision)
 
     @app.get("/runs/{run_id}/facts")
     def proposed(run_id: UUID, uid: User) -> out.ProposedFacts:
