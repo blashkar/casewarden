@@ -19,6 +19,8 @@ each its own budget.
   exactly the limit through, and answers how many seconds remain when the call is over the limit. The count is
   shared by every process serving the user. The caller chooses only the limit (`CW_RATE_LIMIT` calls per
   `CW_RATE_WINDOW_SECONDS`, default 30 per 60 seconds), never the user.
+- **Known users only:** the same first check refuses a valid token whose subject is not a user the database knows,
+  with `401 unknown_user` (as `GET /me` answers it), whether or not a limit is configured.
 - **When:** first, after authentication and before reading the run, checking anything, reserving a worker or
   taking a run lock. A refused action writes nothing but the count.
 - **The answer:** `429` with `{"detail": "rate_limited"}` and `Retry-After`, the seconds until the window ends. The
@@ -43,5 +45,6 @@ each its own budget.
 - The browser suite runs with a limit it cannot reach (`CW_RATE_LIMIT` in CI and `make e2e`).
 - Tests: concurrent calls at the limit let exactly the limit through; a limited action answers `429` with
   `Retry-After` and writes no run and holds no worker; the budget is shared across two services and separate per
-  user; `Retry-After` is the end of the window; each model-calling action counts and a handoff does not; MCP tools
-  share the budget.
+  user; `Retry-After` is the end of the window, measured from the start of a window by the database's clock; a token
+  for an unknown user is refused on every limited route and by MCP tools, with or without a limit; each model-calling
+  action counts and a handoff does not; MCP tools share the budget.
