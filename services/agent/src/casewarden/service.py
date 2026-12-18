@@ -83,6 +83,10 @@ class AlreadyDecided(Exception):
         self.decision = decision
 
 
+class UnknownUser(Exception):
+    """The token's subject is not a user the database knows."""
+
+
 class RateLimited(Exception):
     """The user has made their calls for this window; nothing was read or written but the count."""
 
@@ -220,12 +224,15 @@ class Service:
             raise WrongState(str(run["id"]))
 
     def take_call(self, user_id: str) -> None:
-        """Count one model-calling action for `user_id`, or raise RateLimited. Checked after authentication and
-        before anything else, so a refused action reads and writes nothing but the count, and holds no worker or
-        lock. The count is kept in the database, so every process serving the user shares it."""
-        if self.rate_limit is None:
-            return
+        """Admit one model-calling action for `user_id`: UnknownUser if the token names no user the database knows,
+        then RateLimited if their calls for this window are used up. Checked after authentication and before
+        anything else, so a refused action reads and writes nothing but the count, and holds no worker or lock. The
+        count is kept in the database, so every process serving the user shares it."""
         with self.db.as_user(user_id) as conn:
+            if conn.execute("SELECT 1 FROM app.whoami()").fetchone() is None:
+                raise UnknownUser(str(user_id))
+            if self.rate_limit is None:
+                return
             row = conn.execute(
                 "SELECT app.take_call(%s, %s) AS wait", (self.rate_limit.calls, self.rate_limit.window_seconds)
             ).fetchone()

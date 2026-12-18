@@ -41,6 +41,7 @@ from .service import (
     RunStopped,
     RunView,
     Service,
+    UnknownUser,
     WrongState,
 )
 
@@ -168,6 +169,11 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.exception_handler(RunOpen)
     def open_run(_: Request, e: RunOpen) -> JSONResponse:
         return JSONResponse({"detail": "run_open", "run_id": e.run_id}, 409)
+
+    @app.exception_handler(UnknownUser)
+    def unknown_user(_: Request, __: UnknownUser) -> JSONResponse:
+        # A valid token for a user who is not (or no longer) in the database, as GET /me answers it.
+        return JSONResponse({"detail": "unknown_user"}, 401)
 
     @app.exception_handler(RateLimited)
     def rate_limited(_: Request, e: RateLimited) -> JSONResponse:
