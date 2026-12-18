@@ -292,6 +292,7 @@ step. A test that only passes on its one retry fails the run.
   every stage
 - [ADR-0009](docs/adr/0009-time-budgets.md) Steps run in the background, within a time budget
 - [ADR-0010](docs/adr/0010-rate-limits.md) Per-user rate limits, counted in the database
+- [ADR-0011](docs/adr/0011-readiness.md) Liveness and readiness
 
 The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.

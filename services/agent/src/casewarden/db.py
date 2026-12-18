@@ -62,6 +62,8 @@ class Database:
             open=True,
             kwargs={"row_factory": dict_row, "autocommit": False},
             reset=_reset,
+            # A connection the server dropped (a restart, say) is replaced before it is handed out.
+            check=ConnectionPool.check_connection,
         )
         # Run locks hold a connection for a whole segment, so they have their own pool and cannot starve the one
         # the segment's queries use.
@@ -72,6 +74,7 @@ class Database:
             open=True,
             kwargs={"row_factory": dict_row, "autocommit": True},
             reset=_release_locks,
+            check=ConnectionPool.check_connection,
         )
 
     def close(self) -> None:
@@ -105,9 +108,11 @@ class Database:
             ).fetchone()
         return bool(row and row["held"])
 
-    def embed_models(self) -> set[str]:
-        """The embedding models the stored chunk vectors were made with (names only; no user needed)."""
-        with self.pool.connection() as conn:
+    def embed_models(self, timeout: float = 30.0) -> set[str]:
+        """The embedding models the stored chunk vectors were made with (names only; no user needed), within
+        `timeout` seconds for both the connection and the query."""
+        with self.pool.connection(timeout=timeout) as conn, conn.transaction():
+            conn.execute("SELECT set_config('statement_timeout', %s, true)", (f"{int(timeout * 1000)}ms",))
             return {r["m"] for r in conn.execute("SELECT app.embed_models() AS m")}
 
     @contextmanager

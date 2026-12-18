@@ -73,8 +73,10 @@ services:
     ports: ["127.0.0.1:8100:8100"]
     depends_on:
       setup: { condition: service_completed_successfully }
+    # Healthy when ready (docs/adr/0011): the database, the checkpointer and the stored vectors' embedder all check
+    # out, so the web front end, which waits for this, starts against a service that can work.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/ready')"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -86,6 +88,11 @@ services:
     ports: ["127.0.0.1:8200:8200"]
     depends_on:
       setup: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/ready')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
   web:
     build: { context: ., dockerfile: deploy/web.Dockerfile }
