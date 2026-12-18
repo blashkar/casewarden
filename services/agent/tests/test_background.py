@@ -315,3 +315,77 @@ def test_a_run_handed_to_a_person_meanwhile_is_not_reopened(db, fresh, users, ma
     assert r.status_code == 409 and r.json() == {"detail": "wrong_state"}
     row = admin.execute("SELECT status FROM app.runs WHERE id = %s", (run_id,)).fetchone()
     assert row["status"] == "needs_human" and counts(admin, run_id) == before
+
+
+def test_a_step_ending_while_its_status_is_read_never_reads_as_stopped_mid_step(db, fresh, users, maria, monkeypatch):
+    """The step ends right after the status read the run's checkpoint. The view is then either still in progress
+    or at the pause the step reached, never "running" with no step under way, which would offer Retry and stop
+    the page following the run."""
+    gate = Gate("model_extract:before")
+    client = client_with(db, fault=gate)
+    service = client.service
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    assert gate.reached.wait(10)
+    real = service._snapshot
+
+    def step_ends_right_after(run):
+        snapshot = real(run)
+        gate.opened.set()
+        end = time.monotonic() + 10
+        while service.db.run_in_progress(run_id) and time.monotonic() < end:
+            time.sleep(0.02)
+        return snapshot
+
+    monkeypatch.setattr(service, "_snapshot", step_ends_right_after)
+    view = service.status(users["sam"], run_id)
+    assert view.in_progress or view.waiting_for == "confirm_facts", (view.status, view.in_progress)
+
+
+def test_a_step_starting_while_its_status_is_read_reads_as_in_progress(db, fresh, users, maria, monkeypatch):
+    """The officer confirms the facts in another tab just after the status has looked for a step under way. The view
+    reads the step as in progress, so the page follows it, never as a run stopped mid-step."""
+    gate = Gate("retrieve:before")
+    client = client_with(db, fault=gate)
+    service = client.service
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    assert settle(client, run_id, users["sam"])["waiting_for"] == "confirm_facts"
+    real, reads = service.db.run_in_progress, []
+
+    def step_starts_right_after(rid):
+        held = real(rid)
+        reads.append(held)
+        if len(reads) == 1:
+            assert client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"])).status_code == 202
+            assert gate.reached.wait(10)
+        return held
+
+    monkeypatch.setattr(service.db, "run_in_progress", step_starts_right_after)
+    view = service.status(users["sam"], run_id)
+    gate.opened.set()
+    monkeypatch.setattr(service.db, "run_in_progress", real)
+    assert reads[0] is False and view.in_progress and view.status == "running", (view.status, view.in_progress)
+    assert settle(client, run_id, users["sam"])["waiting_for"] == "approve"  # and the page that follows it sees the end
+
+
+def test_a_whole_step_run_while_its_status_is_read_reads_where_it_ended(db, fresh, users, maria, monkeypatch):
+    """Between the status reading the checkpoint and looking for a step again, the facts are confirmed and the
+    whole step runs to the approval pause. The view is in progress or at that pause, never the one before it."""
+    client = client_with(db)
+    service = client.service
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    assert settle(client, run_id, users["sam"])["waiting_for"] == "confirm_facts"
+    real, reads = service._snapshot, []
+
+    def whole_step_after_the_first_read(run):
+        snapshot = real(run)
+        reads.append(1)
+        if len(reads) == 1:
+            client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"]))
+            end = time.monotonic() + 10
+            while service.db.run_in_progress(run_id) and time.monotonic() < end:
+                time.sleep(0.02)
+        return snapshot
+
+    monkeypatch.setattr(service, "_snapshot", whole_step_after_the_first_read)
+    view = service.status(users["sam"], run_id)
+    assert view.in_progress or view.waiting_for == "approve", (view.status, view.waiting_for)
