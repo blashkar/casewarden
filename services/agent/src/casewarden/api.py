@@ -209,13 +209,13 @@ def create_app(service: Service, secret: str) -> FastAPI:
 
     # Liveness: the process answers. No database or model, so an outage elsewhere never gets it restarted.
     @app.get("/health")
-    def health() -> out.Health:
+    async def health() -> out.Health:  # async: it never waits for a worker thread
         return out.Health(status="ok", model=service.model.name)
 
     # Readiness: the process can do its work now (docs/adr/0011). 503 names the failed check by a short code.
     @app.get("/ready", response_model=out.Ready, responses={503: {"model": out.Problem}})
-    def ready() -> Any:
-        failure = service.readiness.failure()
+    async def ready() -> Any:
+        failure = await service.readiness.failure()
         if failure is not None:
             return JSONResponse({"detail": "not_ready", "code": failure}, 503)
         return out.Ready(status="ready")

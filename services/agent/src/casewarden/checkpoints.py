@@ -9,6 +9,8 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from .db import CLIENT_LIMITS
+
 
 @functools.cache
 def postgres_checkpointer(dsn: str, max_size: int = 8) -> PostgresSaver:
@@ -20,7 +22,7 @@ def postgres_checkpointer(dsn: str, max_size: int = 8) -> PostgresSaver:
         min_size=1,
         max_size=max_size,
         open=True,
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, **CLIENT_LIMITS},
         check=ConnectionPool.check_connection,
     )
     saver = PostgresSaver(pool)  # type: ignore[arg-type]

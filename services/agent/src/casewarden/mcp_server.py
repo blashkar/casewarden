@@ -11,7 +11,6 @@ import argparse
 from datetime import date
 from typing import Any
 
-import anyio
 from fastapi import HTTPException
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
@@ -72,7 +71,7 @@ def build(service: Service, secret: str, url: str = "http://127.0.0.1:8200") -> 
 
     @server.custom_route("/ready", methods=["GET"], include_in_schema=False)
     async def ready(_: Request) -> Response:
-        failure = await anyio.to_thread.run_sync(service.readiness.failure)
+        failure = await service.readiness.failure()
         if failure is not None:
             return JSONResponse({"detail": "not_ready", "code": failure}, 503)
         return JSONResponse({"status": "ready"})

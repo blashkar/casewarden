@@ -3,12 +3,16 @@ with the failed check's code; GET /health stays 200 whatever the database does."
 
 from __future__ import annotations
 
+import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg_pool import PoolTimeout
+from tcp_relay import Relay
 from test_api import SECRET
 
 from casewarden.api import create_app
@@ -112,7 +116,7 @@ def test_a_result_is_reused_within_its_ttl(db, seeded, monkeypatch):
     client = TestClient(create_app(service, SECRET))
     assert eventually_ready(client)
     service.readiness.ttl = 60
-    service.readiness._checked_at = None  # a fresh period starts with the next call
+    service.readiness._check = None  # a fresh period starts with the next call
     real, calls = service.db.embed_models, []
     monkeypatch.setattr(service.db, "embed_models", lambda timeout: calls.append(1) or real(timeout=timeout))
     for _ in range(5):
@@ -124,3 +128,81 @@ def test_the_mcp_server_has_liveness_and_readiness_without_a_token(db, seeded):
     client = TestClient(build(service_with(db), SECRET).streamable_http_app())
     assert client.get("/health").json() == {"status": "ok"}
     assert (client.get("/ready").status_code, client.get("/ready").json()) == (200, {"status": "ready"})
+
+
+# ---- a database that stops answering -------------------------------------------------------------------------------
+
+
+def through(relay, role: str) -> str:
+    """The role's DSN, pointed at the relay."""
+    dsn = settings().dsn(role)
+    return re.sub(r"port=\S+", f"port={relay.port}", re.sub(r"host=\S+", "host=127.0.0.1", dsn))
+
+
+@pytest.fixture()
+def served_through_a_relay(seeded):
+    """The real API, under uvicorn on a local port, reaching the database only through a relay."""
+    import threading
+
+    import uvicorn
+
+    from casewarden.db import Database
+
+    host, port = re.search(r"host=(\S+)", settings().dsn("cw_app")), re.search(r"port=(\S+)", settings().dsn("cw_app"))
+    assert host and port
+    relay = Relay(host.group(1), int(port.group(1)))
+    db = Database(through(relay, "cw_app"))
+    service = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(through(relay, "cw_checkpoint")))
+    service.readiness.ttl = 0.2
+    server = uvicorn.Server(uvicorn.Config(create_app(service, SECRET), port=0, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.02)
+    url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    yield url, relay, service
+    relay.thaw()
+    server.should_exit = True
+    thread.join(5)
+    relay.close()
+
+
+def test_a_frozen_database_is_not_ready_within_the_bound_and_liveness_stays_quick(served_through_a_relay):
+    url, relay, service = served_through_a_relay
+    bound = service.readiness.bound
+    with httpx.Client(base_url=url, timeout=10) as http:
+        assert wait_until(lambda: http.get("/ready").status_code == 200)
+        relay.freeze()
+        time.sleep(0.3)  # past the last result's ttl
+        started = time.monotonic()
+        r = http.get("/ready")
+        assert r.status_code == 503 and r.json()["code"] in ("database", "checkpointer")
+        assert time.monotonic() - started <= bound + 0.5
+
+        def ready_call(_: int) -> float:
+            t = time.monotonic()
+            with httpx.Client(base_url=url, timeout=10) as c:
+                assert c.get("/ready").status_code == 503
+            return time.monotonic() - t
+
+        with ThreadPoolExecutor(60) as pool:
+            ready = pool.map(ready_call, range(60))
+            time.sleep(0.2)
+            health_started = time.monotonic()
+            assert http.get("/health").status_code == 200
+            health = time.monotonic() - health_started
+            slowest = max(ready)
+        assert health < 0.5, health
+        assert slowest <= bound + 1.0, slowest
+
+        relay.thaw()
+        assert wait_until(lambda: http.get("/ready").status_code == 200, within=15)
+
+
+def wait_until(condition, within: float = 10.0) -> bool:
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.1)
+    return False
