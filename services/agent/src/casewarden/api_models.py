@@ -29,6 +29,10 @@ class Health(BaseModel):
     model: str
 
 
+class Ready(BaseModel):
+    status: Literal["ready"]
+
+
 class Me(BaseModel):
     id: str
     handle: str

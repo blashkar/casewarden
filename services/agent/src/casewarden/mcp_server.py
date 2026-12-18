@@ -17,6 +17,8 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from pydantic import AnyHttpUrl
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
 from . import retrieval
 from .api import AUDIENCE, verify_token
@@ -60,6 +62,19 @@ def build(service: Service, secret: str, url: str = "http://127.0.0.1:8200") -> 
             issuer_url=AnyHttpUrl(url), resource_server_url=AnyHttpUrl(url), required_scopes=["casewarden"]
         ),
     )
+
+    # Liveness and readiness for the container's health check, as on the API (docs/adr/0011). They need no token,
+    # carry no document text, and readiness names a failed check by a short code.
+    @server.custom_route("/health", methods=["GET"], include_in_schema=False)
+    async def health(_: Request) -> Response:
+        return JSONResponse({"status": "ok"})
+
+    @server.custom_route("/ready", methods=["GET"], include_in_schema=False)
+    async def ready(_: Request) -> Response:
+        failure = await service.readiness.failure()
+        if failure is not None:
+            return JSONResponse({"detail": "not_ready", "code": failure}, 503)
+        return JSONResponse({"status": "ready"})
 
     @server.tool(
         description=(

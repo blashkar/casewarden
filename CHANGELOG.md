@@ -19,6 +19,10 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Readiness:** `GET /ready` on the API and the MCP server answers `200` only when the database, the checkpointer
+  and the stored vectors' embedder check out, and `503` with the failed check's code otherwise; `GET /health` stays
+  liveness. Compose health checks use readiness, and the MCP server has one. Every connection pool, the
+  checkpointer's included, replaces connections the server dropped (ADR-0011).
 - **Per-user rate limits:** each user may make `CW_RATE_LIMIT` model-calling actions (questions, complaint steps,
   retries and MCP tools) per `CW_RATE_WINDOW_SECONDS` (default 30 per 60), across the API and the MCP server;
   beyond that the service answers `429` with `Retry-After`. Handing a run to a person is never limited (ADR-0010).

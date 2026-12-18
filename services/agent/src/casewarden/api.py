@@ -51,6 +51,7 @@ AUDIENCE = "agent"
 CONTENT_ROUTES = {("POST", "/questions"), ("GET", "/runs/{run_id}/draft"), ("GET", "/cases/{case_id}")}
 NO_CONTENT_ROUTES = {
     ("GET", "/health"),
+    ("GET", "/ready"),
     ("GET", "/me"),
     ("GET", "/cases"),
     ("POST", "/complaints"),
@@ -206,9 +207,18 @@ def create_app(service: Service, secret: str) -> FastAPI:
         # The database's own messages name rules, never content (see 002_rls.sql).
         return JSONResponse({"detail": "refused", "rule": str(e.diag.message_primary or "")}, 409)
 
+    # Liveness: the process answers. No database or model, so an outage elsewhere never gets it restarted.
     @app.get("/health")
-    def health() -> out.Health:
+    async def health() -> out.Health:  # async: it never waits for a worker thread
         return out.Health(status="ok", model=service.model.name)
+
+    # Readiness: the process can do its work now (docs/adr/0011). 503 names the failed check by a short code.
+    @app.get("/ready", response_model=out.Ready, responses={503: {"model": out.Problem}})
+    async def ready() -> Any:
+        failure = await service.readiness.failure()
+        if failure is not None:
+            return JSONResponse({"detail": "not_ready", "code": failure}, 503)
+        return out.Ready(status="ready")
 
     @app.get("/me")
     def me(uid: User) -> out.Me:
