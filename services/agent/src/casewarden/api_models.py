@@ -14,13 +14,14 @@ from .service import Outcome, Pause, RunStatus
 
 
 class Problem(BaseModel):
-    """Every error body: a code in `detail`, and for some codes the run, the step's stop code or the database rule
-    that refused the request. Never document text."""
+    """Every error body: a code in `detail`, and for some codes the run, the step's stop code, the database rule
+    that refused the request, or the decision already recorded. Never document text."""
 
     detail: str
     code: str | None = None
     run_id: str | None = None
     rule: str | None = None
+    decision: str | None = None
 
 
 class Health(BaseModel):
@@ -48,10 +49,15 @@ class RunView(BaseModel):
     waiting_for: Pause | None
     verify_result: str | None
     stop_code: str | None
+    # A step of the run is under way (it holds the run's lock): poll again until it is not.
+    in_progress: bool
 
 
 class RunStatusView(RunView):
     case_id: str | None
+    # At the approval pause: the decision the caller already recorded on the draft, which the run had not continued
+    # with. The page offers to continue with it rather than a new choice.
+    your_decision: Literal["approve", "reject"] | None
 
 
 class Source(BaseModel):

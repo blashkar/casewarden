@@ -418,7 +418,7 @@
         "type": "object"
       },
       "Problem": {
-        "description": "Every error body: a code in `detail`, and for some codes the run, the step's stop code or the database rule\nthat refused the request. Never document text.",
+        "description": "Every error body: a code in `detail`, and for some codes the run, the step's stop code, the database rule\nthat refused the request, or the decision already recorded. Never document text.",
         "properties": {
           "code": {
             "anyOf": [
@@ -430,6 +430,17 @@
               }
             ],
             "title": "Code"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
           },
           "detail": {
             "title": "Detail",
@@ -545,6 +556,10 @@
               }
             ]
           },
+          "in_progress": {
+            "title": "In Progress",
+            "type": "boolean"
+          },
           "outcome": {
             "anyOf": [
               {
@@ -623,6 +638,7 @@
           "waiting_for",
           "verify_result",
           "stop_code",
+          "in_progress",
           "answer"
         ],
         "title": "QuestionView",
@@ -641,6 +657,116 @@
             ],
             "title": "Case Id"
           },
+          "in_progress": {
+            "title": "In Progress",
+            "type": "boolean"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "answered",
+                  "abstained",
+                  "queued",
+                  "needs_human"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "waiting",
+              "stopped",
+              "needs_human",
+              "done",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "stop_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Code"
+          },
+          "verify_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verify Result"
+          },
+          "waiting_for": {
+            "anyOf": [
+              {
+                "enum": [
+                  "confirm_facts",
+                  "approve"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting For"
+          },
+          "your_decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approve",
+                  "reject"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Your Decision"
+          }
+        },
+        "required": [
+          "run_id",
+          "status",
+          "outcome",
+          "waiting_for",
+          "verify_result",
+          "stop_code",
+          "in_progress",
+          "case_id",
+          "your_decision"
+        ],
+        "title": "RunStatusView",
+        "type": "object"
+      },
+      "RunView": {
+        "properties": {
+          "in_progress": {
+            "title": "In Progress",
+            "type": "boolean"
+          },
           "outcome": {
             "anyOf": [
               {
@@ -719,91 +845,7 @@
           "waiting_for",
           "verify_result",
           "stop_code",
-          "case_id"
-        ],
-        "title": "RunStatusView",
-        "type": "object"
-      },
-      "RunView": {
-        "properties": {
-          "outcome": {
-            "anyOf": [
-              {
-                "enum": [
-                  "answered",
-                  "abstained",
-                  "queued",
-                  "needs_human"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Outcome"
-          },
-          "run_id": {
-            "title": "Run Id",
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "running",
-              "waiting",
-              "stopped",
-              "needs_human",
-              "done",
-              "failed"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "stop_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Stop Code"
-          },
-          "verify_result": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Verify Result"
-          },
-          "waiting_for": {
-            "anyOf": [
-              {
-                "enum": [
-                  "confirm_facts",
-                  "approve"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Waiting For"
-          }
-        },
-        "required": [
-          "run_id",
-          "status",
-          "outcome",
-          "waiting_for",
-          "verify_result",
-          "stop_code"
+          "in_progress"
         ],
         "title": "RunView",
         "type": "object"
@@ -951,6 +993,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1036,6 +1088,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1060,7 +1122,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1119,6 +1181,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1182,6 +1254,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Health"
@@ -1240,6 +1322,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1323,6 +1415,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1408,6 +1510,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1444,7 +1556,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1503,6 +1615,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1588,6 +1710,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1673,6 +1805,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1707,7 +1849,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1766,6 +1908,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1851,6 +2003,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
@@ -1877,7 +2039,7 @@
           }
         ],
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1936,6 +2098,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [

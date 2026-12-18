@@ -30,7 +30,7 @@ from .config import REPO, settings
 from .db import Database
 from .embed import check_embedder, make_embedder
 from .models import make_model
-from .service import NotFound, RunBusy, RunOpen, RunStopped, RunView, Service, WrongState
+from .service import AlreadyDecided, AtCapacity, NotFound, RunBusy, RunOpen, RunStopped, RunView, Service, WrongState
 
 AUDIENCE = "agent"
 # Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
@@ -120,6 +120,7 @@ def view(v: RunView) -> out.RunView:
         waiting_for=v.waiting_for,
         verify_result=v.verify_result,
         stop_code=v.stop_code,
+        in_progress=v.in_progress,
     )
 
 
@@ -139,7 +140,7 @@ User = Annotated[str, Depends(current_user)]
 
 
 def create_app(service: Service, secret: str) -> FastAPI:
-    errors: dict[int | str, dict[str, Any]] = {code: {"model": out.Problem} for code in (401, 403, 404, 409)}
+    errors: dict[int | str, dict[str, Any]] = {code: {"model": out.Problem} for code in (401, 403, 404, 409, 503)}
     app = FastAPI(title="casewarden agent service", version="0.2.0", responses=errors)
     app.state.token_secret = secret
     app.middleware("http")(telemetry.http_middleware())
@@ -155,6 +156,15 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.exception_handler(RunOpen)
     def open_run(_: Request, e: RunOpen) -> JSONResponse:
         return JSONResponse({"detail": "run_open", "run_id": e.run_id}, 409)
+
+    @app.exception_handler(AlreadyDecided)
+    def already_decided(_: Request, e: AlreadyDecided) -> JSONResponse:
+        return JSONResponse({"detail": "already_decided", "decision": e.decision}, 409)
+
+    @app.exception_handler(AtCapacity)
+    def at_capacity(_: Request, __: AtCapacity) -> JSONResponse:
+        # Nothing was written; the same request can simply be sent again.
+        return JSONResponse({"detail": "at_capacity"}, 503, headers={"Retry-After": "5"})
 
     @app.exception_handler(RunBusy)
     def busy(_: Request, __: RunBusy) -> JSONResponse:
@@ -211,7 +221,9 @@ def create_app(service: Service, secret: str) -> FastAPI:
                 retrieval.record_reads(conn, uid, "api", {str(d) for d in answer["source_document_ids"]})
         return out.QuestionView(**view(v).model_dump(), answer=_answer(service, uid, answer))
 
-    @app.post("/complaints")
+    # The actions that start a step answer 202: their own writes are committed, and the step runs in the background
+    # until the run pauses, stops or ends. GET /runs/{run_id} follows it (in_progress) (docs/adr/0009).
+    @app.post("/complaints", status_code=202)
     def start(body: StartComplaint, uid: User) -> out.RunView:
         return view(service.start_complaint(uid, str(body.case_id)))
 
@@ -231,13 +243,13 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.get("/runs/{run_id}")
     def run_status(run_id: UUID, uid: User) -> out.RunStatusView:
         v = service.status(uid, str(run_id))
-        return out.RunStatusView(**view(v).model_dump(), case_id=v.case_id)
+        return out.RunStatusView(**view(v).model_dump(), case_id=v.case_id, your_decision=v.your_decision)
 
     @app.get("/runs/{run_id}/facts")
     def proposed(run_id: UUID, uid: User) -> out.ProposedFacts:
         return out.ProposedFacts.model_validate(service.proposed_facts(uid, str(run_id)))
 
-    @app.post("/runs/{run_id}/facts")
+    @app.post("/runs/{run_id}/facts", status_code=202)
     def confirm(run_id: UUID, body: Facts, uid: User) -> out.RunView:
         return view(service.confirm_facts(uid, str(run_id), body.complaint_type, body.event_date))
 
@@ -250,11 +262,11 @@ def create_app(service: Service, secret: str) -> FastAPI:
             retrieval.record_reads(conn, uid, "api", {str(x) for x in d["source_document_ids"]})
         return out.Draft(draft_id=str(d["id"]), version=d["version"], body=d["body"], sha256=d["sha256"])
 
-    @app.post("/runs/{run_id}/decision")
+    @app.post("/runs/{run_id}/decision", status_code=202)
     def decide(run_id: UUID, body: Decision, uid: User) -> out.RunView:
         return view(service.decide(uid, str(run_id), body.decision))
 
-    @app.post("/runs/{run_id}/retry")
+    @app.post("/runs/{run_id}/retry", status_code=202)
     def retry(run_id: UUID, uid: User) -> out.RunView:
         return view(service.recover(uid, str(run_id)))
 
@@ -323,6 +335,7 @@ def build_service() -> Service:
         embedder,
         postgres_checkpointer(s.dsn("cw_checkpoint")),
         step_budget=s.step_budget,
+        step_workers=s.step_workers,
     )
 
 

@@ -84,6 +84,7 @@ export type Problem = {
   code?: string | null;
   run_id?: string | null;
   rule?: string | null;
+  decision?: string | null;
 };
 
 export type ProposedFacts = {
@@ -104,6 +105,7 @@ export type QuestionView = {
   waiting_for: "confirm_facts" | "approve" | null;
   verify_result: string | null;
   stop_code: string | null;
+  in_progress: boolean;
   answer: Answer | null;
 };
 
@@ -114,7 +116,9 @@ export type RunStatusView = {
   waiting_for: "confirm_facts" | "approve" | null;
   verify_result: string | null;
   stop_code: string | null;
+  in_progress: boolean;
   case_id: string | null;
+  your_decision: "approve" | "reject" | null;
 };
 
 export type RunView = {
@@ -124,6 +128,7 @@ export type RunView = {
   waiting_for: "confirm_facts" | "approve" | null;
   verify_result: string | null;
   stop_code: string | null;
+  in_progress: boolean;
 };
 
 export type Source = {

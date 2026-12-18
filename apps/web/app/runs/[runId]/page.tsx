@@ -5,6 +5,7 @@ import { COMPLAINT_TYPES, RUN_STATUS } from "@/lib/labels";
 import { currentUser } from "@/lib/session";
 import type { CaseDetail, Draft, Facts, RunStatus } from "@/lib/types";
 import { Complaint } from "../../complaint";
+import { Follow } from "./follow";
 
 const STATUS: Record<string, string> = {
   confirm_facts: "Waiting for the officer to confirm the facts",
@@ -55,23 +56,31 @@ export default async function Run({
     }
     throw e;
   }
-  const status =
-    run.status === "stopped"
+  const status = run.in_progress
+    ? "Working on this step…"
+    : run.status === "stopped"
       ? `Stopped: a step could not finish (${run.stop_code ?? "unknown"})`
       : run.status === "needs_human" && run.outcome !== "needs_human"
         ? "Handed to a person"
         : (STATUS[run.waiting_for ?? run.outcome ?? ""] ?? RUN_STATUS[run.status] ?? run.status);
-  // Between pauses: stopped on an error, or still running, or ended mid-step when its process stopped.
-  const retryable = (run.status === "stopped" || run.status === "running") && !run.waiting_for;
+  // Between pauses with no step under way: stopped on an error, or running when its step's process ended.
+  const retryable = (run.status === "stopped" || run.status === "running") && !run.waiting_for && !run.in_progress;
   return (
     <>
+      {run.in_progress && <Follow />}
       <section>
         <h1>Complaint run</h1>
-        <p data-testid="run-status">{status}</p>
+        <p data-testid="run-status" role="status">{status}</p>
         {run.case_id && <a href={`/cases/${run.case_id}`}>Open the case</a>}
       </section>
       {refused && WORKING.has(refused) && <section>This run is still working; refresh in a moment.</section>}
-      {refused && !WORKING.has(refused) && <section className="bad">Refused by the database: {refused}</section>}
+      {refused === "at_capacity" && <section>The service is busy; try again in a moment. Nothing was changed.</section>}
+      {refused === "already_decided" && (
+        <section>You have already decided on this draft; that decision stands. Nothing was changed.</section>
+      )}
+      {refused && !WORKING.has(refused) && !["at_capacity", "already_decided"].includes(refused) && (
+        <section className="bad">Refused by the database: {refused}</section>
+      )}
       {retryable && (
         <section>
           <h2>Retry the run</h2>
@@ -122,11 +131,20 @@ export default async function Run({
           <h2>Draft letter, version {draft.version}</h2>
           <pre>{draft.body}</pre>
           <p className="muted">Hash <span data-dynamic>{draft.sha256.slice(0, 12)}</span>. A manager who is not the author approves this exact text.</p>
-          {run.waiting_for === "approve" && <form action={decide} className="row">
+          {run.waiting_for === "approve" && !run.your_decision && <form action={decide} className="row">
             <input type="hidden" name="run_id" value={runId} />
             <button name="decision" value="approve">Approve and queue</button>
             <button name="decision" value="reject" className="secondary">Reject</button>
           </form>}
+          {run.waiting_for === "approve" && run.your_decision && (
+            <form action={decide}>
+              <p>
+                You {run.your_decision === "approve" ? "approved" : "rejected"} this draft; the run had not continued.
+              </p>
+              <input type="hidden" name="run_id" value={runId} />
+              <button name="decision" value={run.your_decision}>Continue</button>
+            </form>
+          )}
           {run.waiting_for && <HandOff runId={runId} />}
         </section>
       )}

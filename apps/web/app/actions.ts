@@ -80,6 +80,7 @@ export async function startComplaint(form: FormData): Promise<void> {
     if (e instanceof AgentError && (e.detail === "run_open" || e.detail === STILL_WORKING)) {
       redirect(`/cases/${caseId}`);
     }
+    if (e instanceof AgentError && e.detail === "at_capacity") redirect(`/cases/${caseId}?busy=1`);
     throw e;
   }
   redirect(`/runs/${uuidOrThrow(run.run_id)}`);

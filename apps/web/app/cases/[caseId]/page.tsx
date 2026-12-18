@@ -14,7 +14,14 @@ export const dynamic = "force-dynamic";
 const OPEN_RUN = new Set(["running", "waiting", "stopped"]);
 
 
-export default async function Case({ params }: { params: Promise<{ caseId: string }> }) {
+export default async function Case({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ caseId: string }>;
+  searchParams: Promise<{ busy?: string }>;
+}) {
+  const { busy } = await searchParams;
   const user = await currentUser();
   if (!user) redirect("/");
   let detail: CaseDetail;
@@ -38,6 +45,7 @@ export default async function Case({ params }: { params: Promise<{ caseId: strin
         <h1>Complaint from {detail.customer ?? "a customer"}</h1>
         <p className="muted">Case opened {formatDate(detail.opened_on)}</p>
         <Complaint detail={detail} />
+        {busy && <p>The service is busy; try again in a moment. Nothing was changed.</p>}
         {openRun ? (
           <p>
             <a href={`/runs/${openRun.id}`}>Continue the open run</a>

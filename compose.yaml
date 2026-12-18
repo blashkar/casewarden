@@ -48,6 +48,7 @@ services:
         CW_OLLAMA_MODEL: ${CW_OLLAMA_MODEL:-}
         CW_OLLAMA_URL: ${CW_OLLAMA_URL_FROM_CONTAINER:-http://host.docker.internal:11434}
         CW_STEP_BUDGET_SECONDS: ${CW_STEP_BUDGET_SECONDS:-300}
+        CW_STEP_WORKERS: ${CW_STEP_WORKERS:-4}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
       CW_OWNER_PASSWORD: ${CW_OWNER_PASSWORD:?set it in .env}
       CW_APP_PASSWORD: ${CW_APP_PASSWORD:?set it in .env}

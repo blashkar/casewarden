@@ -427,7 +427,7 @@ def test_a_case_has_one_open_complaint_run(client, fresh, users):
     rejected = client.post(f"/runs/{first}/decision", json={"decision": "reject"}, headers=auth(users["priya"]))
     assert rejected.json()["status"] == "needs_human"
     second = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"]))
-    assert second.status_code == 200 and second.json()["run_id"] != first
+    assert second.status_code == 202 and second.json()["run_id"] != first
 
 
 def test_one_open_run_is_enforced_by_the_database(fresh, db, users):
@@ -481,7 +481,7 @@ def test_a_stopped_run_can_be_handed_to_a_person(db, fresh, users, admin):
     for path in ("handoff", "retry"):
         again = client.post(f"/runs/{run_id}/{path}", headers=auth(users["sam"]))
         assert again.status_code == 409 and again.json() == {"detail": "wrong_state"}
-    assert client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).status_code == 200
+    assert client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).status_code == 202
 
 
 def test_a_draft_handed_to_a_person_can_no_longer_be_approved(client, fresh, users, admin):

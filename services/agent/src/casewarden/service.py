@@ -7,8 +7,12 @@ caller. The user who resumes a run is the user its next segment acts as (I5).
 
 from __future__ import annotations
 
+import contextvars
+import logging
+import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -22,7 +26,7 @@ from langgraph.types import Command
 from opentelemetry import trace
 
 from .config import STEP_BUDGET_SECONDS
-from .db import Database
+from .db import Database, RunLock
 from .embed import Embedder
 from .graphs.compiler import compile_workflow, load
 from .graphs.nodes import Ctx, NodeError
@@ -71,6 +75,18 @@ class RunBusy(Exception):
     """Another request is running a step of this run; only one at a time."""
 
 
+class AlreadyDecided(Exception):
+    """This approver has already recorded a different decision on this draft. Nothing was written or resumed."""
+
+    def __init__(self, decision: str):
+        super().__init__(decision)
+        self.decision = decision
+
+
+class AtCapacity(Exception):
+    """Every worker that runs steps in the background is busy. Raised before anything is written."""
+
+
 class RunStopped(Exception):
     """A step of the run raised an error. The run is recorded as stopped with `code`, and can be retried."""
 
@@ -101,6 +117,38 @@ class RunView:
     verify_result: str | None = None
     case_id: str | None = None
     stop_code: str | None = None
+    in_progress: bool = False
+    # At the approval pause: the decision the caller already recorded on the draft, if any. The run had not
+    # continued with it, so the caller can send it again.
+    your_decision: Literal["approve", "reject"] | None = None
+
+
+log = logging.getLogger("casewarden.service")
+
+
+class _Step:
+    """What an action holds from its first check to the end of the step it starts: a background worker, if the step
+    will use one, and the run lock once taken. Released exactly once, on any path, by its last owner: the request,
+    or the background job once the executor has accepted it."""
+
+    def __init__(self, slot: threading.BoundedSemaphore | None):
+        self.slot = slot
+        self.lock: RunLock | None = None
+        self.handed_off = False
+        self._released = False
+        self._guard = threading.Lock()
+
+    def release(self) -> None:
+        with self._guard:
+            if self._released:
+                return
+            self._released = True
+        try:
+            if self.lock is not None:
+                self.lock.release()
+        finally:
+            if self.slot is not None:
+                self.slot.release()
 
 
 class Service:
@@ -112,9 +160,15 @@ class Service:
         checkpointer: BaseCheckpointSaver,
         fault: Callable[[str], None] | None = None,
         step_budget: float = STEP_BUDGET_SECONDS,
+        step_workers: int = 0,
     ):
+        """With `step_workers`, the steps that follow an action (starting a complaint, confirming facts, deciding,
+        retrying) run in the background on at most that many threads, and the action returns as soon as its own
+        writes are committed. Without, they run in the caller's thread, as in tests."""
         self.db, self.model, self.embedder, self.fault = db, model, embedder, fault
         self.step_budget = step_budget
+        self._pool = ThreadPoolExecutor(step_workers, thread_name_prefix="casewarden-step") if step_workers else None
+        self._slots = threading.BoundedSemaphore(step_workers) if step_workers else None
         self.graphs: dict[str, Any] = {
             w: compile_workflow(load(w)).compile(checkpointer=checkpointer) for w in WORKFLOWS
         }
@@ -147,14 +201,56 @@ class Service:
         if run["status"] in CLOSED or _waiting_for(self._snapshot(run)) != kind:
             raise WrongState(str(run["id"]))
 
+    def _reserve(self) -> threading.BoundedSemaphore | None:
+        """A background worker for the step an action will start, or AtCapacity before anything is written."""
+        if self._slots is None:
+            return None
+        if not self._slots.acquire(blocking=False):
+            raise AtCapacity()
+        return self._slots
+
     @contextmanager
-    def _one_segment(self, run_id: str) -> Iterator[None]:
+    def _owning(self, background: bool) -> Iterator[_Step]:
+        """What an action will hold, starting with a worker if its step will run in the background (AtCapacity
+        before anything is written). Released when the block ends, on any path, unless a background job took it."""
+        step = _Step(self._reserve() if background else None)
+        try:
+            yield step
+        finally:
+            if not step.handed_off:
+                step.release()
+
+    def _lock(self, step: _Step, run_id: str) -> None:
         """Only one request moves a run at a time: from its checks, through what it writes, to the end of the
-        segment it runs. Another request for the same run meanwhile gets RunBusy."""
-        with self.db.run_lock(run_id) as taken:
-            if not taken:
-                raise RunBusy(str(run_id))
-            yield
+        segment it starts, in the background or not. Another request for the same run meanwhile gets RunBusy."""
+        lock = self.db.try_lock_run(run_id)
+        if lock is None:
+            raise RunBusy(str(run_id))
+        step.lock = lock
+
+    @contextmanager
+    def _step(self, run_id: str, background: bool = False) -> Iterator[_Step]:
+        with self._owning(background) as step:
+            self._lock(step, run_id)
+            yield step
+
+    def _go(self, user_id: str, run: dict[str, Any], payload: Any, step: _Step) -> RunView:
+        """Run the run's next segment as `user_id`: in the background if this service has workers, keeping the run
+        lock until it ends, and returning at once with the run running; otherwise here, returning where it ended."""
+        if self._pool is None:
+            return self._invoke(user_id, run, payload)
+        context = contextvars.copy_context()  # the request's trace context, so the step's spans join its trace
+        self._pool.submit(context.run, self._background, user_id, run, payload, step)
+        step.handed_off = True  # only once accepted: until then the request still releases what it holds
+        return RunView(str(run["id"]), "running", None, None, in_progress=True)
+
+    def _background(self, user_id: str, run: dict[str, Any], payload: Any, step: _Step) -> None:
+        try:
+            self._invoke(user_id, run, payload)
+        except Exception as e:  # recorded on the run (stopped, with its code); logged by type and run id only
+            log.warning("step of run %s ended with %s", run["id"], type(e).__name__)
+        finally:
+            step.release()
 
     def _snapshot(self, run: dict[str, Any]) -> Any:
         return self.graphs[run["workflow"]].get_state({"configurable": {"thread_id": run["thread_id"]}})
@@ -273,11 +369,17 @@ class Service:
         run = self._run(user_id, run_id)
         snapshot = self._snapshot(run)
         v = snapshot.values
-        waiting_for = None if run["status"] in CLOSED else _waiting_for(snapshot)
-        # A run is waiting exactly while its checkpoint is paused for a person; a run recorded as waiting that is
-        # not paused stopped between its pause and its next one. A closed run stays closed.
+        in_progress = self.db.run_in_progress(run_id)
+        waiting_for = None if run["status"] in CLOSED or in_progress else _waiting_for(snapshot)
+        # A step under way holds the run's lock: the run is running whatever its checkpoint says. Otherwise a run is
+        # waiting exactly while its checkpoint is paused for a person; a run recorded as waiting that is not paused
+        # stopped between its pause and its next one. A closed run stays closed.
         status: RunStatus
-        if waiting_for is not None:
+        if run["status"] in CLOSED:
+            status = run["status"]
+        elif in_progress:
+            status = "running"
+        elif waiting_for is not None:
             status = "waiting"
         elif run["status"] == "waiting":
             status = "stopped"
@@ -286,23 +388,47 @@ class Service:
         view = RunView(str(run["id"]), status, v.get("outcome"), waiting_for, None, None, v.get("verify_result"))
         view.case_id = str(run["case_id"]) if run["case_id"] else None
         view.stop_code = run["stop_code"] if status == "stopped" else None
+        view.in_progress = in_progress
+        if waiting_for == "approve":
+            with self.db.as_user(user_id) as conn:
+                row = conn.execute(
+                    """SELECT a.decision FROM app.approvals a
+                       JOIN app.drafts d ON d.id = a.draft_id AND d.sha256 = a.sha256
+                       WHERE d.run_id = %s AND a.approver_id = %s ORDER BY d.version DESC LIMIT 1""",
+                    (run_id, user_id),
+                ).fetchone()
+            view.your_decision = row["decision"] if row else None
         return view
 
     def recover(self, user_id: str, run_id: str) -> RunView:
         """Retry a run's current step from its last checkpoint, as `user_id`: a run that stopped on an error, or
         whose process ended mid-step. Steps with effects find their stored rows, so nothing is written twice."""
         run = self._run(user_id, run_id)  # first, so a run the caller may not see is never reported busy
-        with self._one_segment(run_id):
-            snapshot = self._snapshot(run)
-            if run["status"] in CLOSED or _waiting_for(snapshot) or not snapshot.next:  # closed, paused, finished
+        with self._step(run_id, background=True) as step:
+            if run["status"] in CLOSED:
                 raise WrongState(str(run["id"]))
-            return self._invoke(user_id, run, None)
+            snapshot = self._snapshot(run)
+            if snapshot.created_at is None:  # no checkpoint: its first step never started, so start it now
+                return self._go(user_id, run, self._first_step(user_id, run), step)
+            if _waiting_for(snapshot) or not snapshot.next:  # paused for a person, or finished
+                raise WrongState(str(run["id"]))
+            return self._go(user_id, run, None, step)
+
+    def _first_step(self, user_id: str, run: dict[str, Any]) -> dict[str, Any]:
+        """What starts a run's graph: the same for a new run and for one whose first step never started."""
+        if run["workflow"] == "complaint":
+            return {"run_id": str(run["id"]), "case_id": str(run["case_id"]), "attempt": 0}
+        with self.db.as_user(user_id) as conn:
+            question = conn.execute("SELECT id FROM app.questions WHERE run_id = %s", (run["id"],)).fetchone()
+        if question is None:
+            raise NotFound(str(run["id"]))
+        return {"run_id": str(run["id"]), "question_id": str(question["id"]), "attempt": 0}
 
     def hand_to_person(self, user_id: str, run_id: str) -> RunView:
         """Close an open run as `needs_human`, as `user_id`: a run whose step keeps failing, or a draft an
         officer abandons. The database moves it and audits who did. Not while a step of the run is running."""
         run = self._run(user_id, run_id)
-        with self._one_segment(run_id):
+        with self._step(run_id):
             with self.db.as_user(user_id) as conn:
                 row = conn.execute("SELECT app.hand_run_to_person(%s) AS moved", (run_id,)).fetchone()
             if not (row and row["moved"]):  # already closed
@@ -326,8 +452,8 @@ class Service:
                 (question_id, run_id, user_id, question, as_of),
             )
         run = self._run(user_id, run_id)
-        with self._one_segment(run_id):
-            return self._invoke(user_id, run, {"run_id": run_id, "question_id": question_id, "attempt": 0})
+        with self._step(run_id):  # a question is answered within the request, never in the background
+            return self._invoke(user_id, run, self._first_step(user_id, run))
 
     def answer_text(self, user_id: str, answer_id: str) -> dict[str, Any] | None:
         with self.db.as_user(user_id) as conn:
@@ -341,26 +467,28 @@ class Service:
         """Start the case's complaint run. A case has one open run at a time; while it has one, this raises
         RunOpen with that run's id."""
         run_id = str(uuid4())
-        try:
-            with self.db.as_user(user_id) as conn:
-                conn.execute(
-                    """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
-                       VALUES (%s, %s, %s, %s, 'complaint', 'running', %s)""",
-                    (run_id, case_id, user_id, str(uuid4()), user_id),
-                )
-        except psycopg.errors.UniqueViolation:
-            with self.db.as_user(user_id) as conn:
-                open_run = conn.execute(
-                    """SELECT id FROM app.runs WHERE case_id = %s AND workflow = 'complaint'
-                       AND status IN ('running', 'waiting', 'stopped')""",
-                    (case_id,),
-                ).fetchone()
-            if open_run is None:  # finished in the meantime: the caller may start again
-                raise WrongState(str(case_id)) from None
-            raise RunOpen(str(open_run["id"])) from None
-        run = self._run(user_id, run_id)
-        with self._one_segment(run_id):
-            return self._invoke(user_id, run, {"run_id": run_id, "case_id": str(case_id), "attempt": 0})
+        # A worker, then the new run's lock, before the run is written: a full service writes nothing, and the run is
+        # never visible without its lock held.
+        with self._step(run_id, background=True) as step:
+            try:
+                with self.db.as_user(user_id) as conn:
+                    conn.execute(
+                        """INSERT INTO app.runs (id, case_id, owner_id, thread_id, workflow, status, started_by)
+                           VALUES (%s, %s, %s, %s, 'complaint', 'running', %s)""",
+                        (run_id, case_id, user_id, str(uuid4()), user_id),
+                    )
+            except psycopg.errors.UniqueViolation:
+                with self.db.as_user(user_id) as conn:
+                    open_run = conn.execute(
+                        """SELECT id FROM app.runs WHERE case_id = %s AND workflow = 'complaint'
+                           AND status IN ('running', 'waiting', 'stopped')""",
+                        (case_id,),
+                    ).fetchone()
+                if open_run is None:  # finished in the meantime: the caller may start again
+                    raise WrongState(str(case_id)) from None
+                raise RunOpen(str(open_run["id"])) from None
+            run = self._run(user_id, run_id)
+            return self._go(user_id, run, self._first_step(user_id, run), step)
 
     def context_chunk_ids(self, user_id: str, run_id: str) -> list[str]:
         """The ids of the chunks the run's last retrieval found (ids only, never text)."""
@@ -376,7 +504,7 @@ class Service:
         resumes: if a later step fails, the run is stopped there with the facts confirmed, and a retry continues
         from that step."""
         run = self._run(user_id, run_id)
-        with self._one_segment(run_id):
+        with self._step(run_id, background=True) as step:
             self._expect_pause(run, "confirm_facts")
             with self.db.as_user(user_id) as conn:
                 n = conn.execute(
@@ -385,13 +513,16 @@ class Service:
                 ).rowcount
             if n != 1:
                 raise NotFound(run_id)
-            return self._invoke(user_id, run, Command(resume={"kind": "confirm_facts"}))
+            return self._go(user_id, run, Command(resume={"kind": "confirm_facts"}), step)
 
     def decide(self, user_id: str, run_id: str, decision: Literal["approve", "reject"]) -> RunView:
         """Records the decision as the approver (the database checks role, author, hash and access), then
-        resumes the run as them."""
+        resumes the run as them. A decision is recorded once: sending the same one again (after the service stopped
+        before the run resumed) resumes the run with it, and a different one is refused with AlreadyDecided, with
+        nothing written or resumed. To stop a letter that is approved but not yet queued, hand the run to a
+        person."""
         run = self._run(user_id, run_id)
-        with self._one_segment(run_id):
+        with self._step(run_id, background=True) as step:
             self._expect_pause(run, "approve")
             with self.db.as_user(user_id) as conn:
                 draft = conn.execute(
@@ -401,10 +532,16 @@ class Service:
                     raise NotFound(run_id)
                 conn.execute(
                     """INSERT INTO app.approvals (id, draft_id, case_id, sha256, approver_id, decision)
-                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                       VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (draft_id, approver_id) DO NOTHING""",
                     (str(uuid4()), draft["id"], run["case_id"], draft["sha256"], user_id, decision),
                 )
-            return self._invoke(user_id, run, Command(resume={"kind": "approve"}))
+                recorded = conn.execute(
+                    "SELECT decision FROM app.approvals WHERE draft_id = %s AND approver_id = %s",
+                    (draft["id"], user_id),
+                ).fetchone()
+                if recorded is None or recorded["decision"] != decision:
+                    raise AlreadyDecided(recorded["decision"] if recorded else "unknown")
+            return self._go(user_id, run, Command(resume={"kind": "approve"}), step)
 
     def draft_text(self, user_id: str, run_id: str) -> dict[str, Any] | None:
         self._run(user_id, run_id)

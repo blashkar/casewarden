@@ -56,6 +56,9 @@ class Settings:
     # A key of rerank.MODELS to rerank with, or empty for none. Needs the optional `rerank` dependency group and
     # the pinned model in the local cache; the Docker images have neither, so the stack runs without one.
     reranker: str | None = field(default_factory=lambda: _env("CW_RERANKER", "") or None)
+    # How many steps of runs the agent service runs in the background at once; an action beyond that is refused
+    # with 503 before it writes anything.
+    step_workers: int = field(default_factory=lambda: int(_env("CW_STEP_WORKERS", "4")))
     step_budget: float = field(default_factory=lambda: float(_env("CW_STEP_BUDGET_SECONDS", str(STEP_BUDGET_SECONDS))))
 
     def dsn(self, role: str) -> str:
