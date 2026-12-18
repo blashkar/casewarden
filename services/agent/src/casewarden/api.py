@@ -30,7 +30,19 @@ from .config import REPO, settings
 from .db import Database
 from .embed import check_embedder, make_embedder
 from .models import make_model
-from .service import AlreadyDecided, AtCapacity, NotFound, RunBusy, RunOpen, RunStopped, RunView, Service, WrongState
+from .service import (
+    AlreadyDecided,
+    AtCapacity,
+    NotFound,
+    RateLimit,
+    RateLimited,
+    RunBusy,
+    RunOpen,
+    RunStopped,
+    RunView,
+    Service,
+    WrongState,
+)
 
 AUDIENCE = "agent"
 # Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
@@ -140,7 +152,7 @@ User = Annotated[str, Depends(current_user)]
 
 
 def create_app(service: Service, secret: str) -> FastAPI:
-    errors: dict[int | str, dict[str, Any]] = {code: {"model": out.Problem} for code in (401, 403, 404, 409, 503)}
+    errors: dict[int | str, dict[str, Any]] = {code: {"model": out.Problem} for code in (401, 403, 404, 409, 429, 503)}
     app = FastAPI(title="casewarden agent service", version="0.2.0", responses=errors)
     app.state.token_secret = secret
     app.middleware("http")(telemetry.http_middleware())
@@ -156,6 +168,10 @@ def create_app(service: Service, secret: str) -> FastAPI:
     @app.exception_handler(RunOpen)
     def open_run(_: Request, e: RunOpen) -> JSONResponse:
         return JSONResponse({"detail": "run_open", "run_id": e.run_id}, 409)
+
+    @app.exception_handler(RateLimited)
+    def rate_limited(_: Request, e: RateLimited) -> JSONResponse:
+        return JSONResponse({"detail": "rate_limited"}, 429, headers={"Retry-After": str(e.retry_after)})
 
     @app.exception_handler(AlreadyDecided)
     def already_decided(_: Request, e: AlreadyDecided) -> JSONResponse:
@@ -336,6 +352,7 @@ def build_service() -> Service:
         postgres_checkpointer(s.dsn("cw_checkpoint")),
         step_budget=s.step_budget,
         step_workers=s.step_workers,
+        rate_limit=RateLimit(s.rate_limit, s.rate_window_seconds),
     )
 
 

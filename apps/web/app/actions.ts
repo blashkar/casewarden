@@ -65,6 +65,9 @@ export async function ask(_: AskState, form: FormData): Promise<AskState> {
     if (e instanceof AgentError && e.detail === STILL_WORKING) {
       return { note: "This question is still being answered; ask again in a moment." };
     }
+    if (e instanceof AgentError && e.detail === "rate_limited") {
+      return { note: "You are asking faster than allowed; wait a minute and ask again." };
+    }
     return { error: e instanceof AgentError ? e.detail : "the agent service is unavailable" };
   }
 }
@@ -81,6 +84,7 @@ export async function startComplaint(form: FormData): Promise<void> {
       redirect(`/cases/${caseId}`);
     }
     if (e instanceof AgentError && e.detail === "at_capacity") redirect(`/cases/${caseId}?busy=1`);
+    if (e instanceof AgentError && e.detail === "rate_limited") redirect(`/cases/${caseId}?limited=1`);
     throw e;
   }
   redirect(`/runs/${uuidOrThrow(run.run_id)}`);

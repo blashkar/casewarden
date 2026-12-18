@@ -70,6 +70,7 @@ def build(service: Service, secret: str, url: str = "http://127.0.0.1:8200") -> 
     def search_policies(query: str, as_of: date, limit: int = 5) -> list[dict[str, Any]]:
         check_as_of(as_of)
         uid = caller()
+        service.take_call(uid)
         with service.db.as_user(uid) as conn:
             hits = retrieval.search(conn, service.embedder, query, as_of, k=max(1, min(limit, 10)), kinds=["policy"])
             retrieval.record_reads(conn, uid, "mcp", {h.document_id for h in hits})

@@ -96,8 +96,9 @@ PLAYWRIGHT_IMAGE := mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e
 E2E_ENV = -e CI -e POSTGRES_PASSWORD -e CW_WEB_SESSION_SECRET -e CW_WEB_URL=http://web-app:3000 \
 	-e CW_WEB_DOWN_URL=http://web-agent-down:3000 -e CW_E2E_DB_HOST=db -e CW_E2E_DB_PORT=5432
 
+# The browser suite acts quickly as a few users, so its stack runs with a rate limit it cannot reach.
 e2e:
-	docker compose --profile e2e up -d --wait
+	CW_RATE_LIMIT=$${E2E_RATE_LIMIT:-10000} docker compose --profile e2e up -d --wait
 	docker compose run --rm setup > /dev/null
 	set -a; [ -f .env ] && . ./.env; set +a; \
 	docker run --rm --network casewarden_default --ipc=host $(E2E_ENV) -v "$$PWD/apps/web":/work -w /work \

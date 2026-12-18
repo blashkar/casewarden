@@ -83,6 +83,22 @@ class AlreadyDecided(Exception):
         self.decision = decision
 
 
+class RateLimited(Exception):
+    """The user has made their calls for this window; nothing was read or written but the count."""
+
+    def __init__(self, retry_after: int):
+        super().__init__(f"retry after {retry_after}s")
+        self.retry_after = retry_after
+
+
+@dataclass(frozen=True)
+class RateLimit:
+    """At most `calls` model-calling actions per user in each window of `window_seconds`, across processes."""
+
+    calls: int
+    window_seconds: int
+
+
 class AtCapacity(Exception):
     """Every worker that runs steps in the background is busy. Raised before anything is written."""
 
@@ -161,12 +177,14 @@ class Service:
         fault: Callable[[str], None] | None = None,
         step_budget: float = STEP_BUDGET_SECONDS,
         step_workers: int = 0,
+        rate_limit: RateLimit | None = None,
     ):
         """With `step_workers`, the steps that follow an action (starting a complaint, confirming facts, deciding,
         retrying) run in the background on at most that many threads, and the action returns as soon as its own
         writes are committed. Without, they run in the caller's thread, as in tests."""
         self.db, self.model, self.embedder, self.fault = db, model, embedder, fault
         self.step_budget = step_budget
+        self.rate_limit = rate_limit
         self._pool = ThreadPoolExecutor(step_workers, thread_name_prefix="casewarden-step") if step_workers else None
         self._slots = threading.BoundedSemaphore(step_workers) if step_workers else None
         self.graphs: dict[str, Any] = {
@@ -200,6 +218,19 @@ class Service:
         checkpoint, not the status column, says where the run is paused; a closed run accepts nothing."""
         if run["status"] in CLOSED or _waiting_for(self._snapshot(run)) != kind:
             raise WrongState(str(run["id"]))
+
+    def take_call(self, user_id: str) -> None:
+        """Count one model-calling action for `user_id`, or raise RateLimited. Checked after authentication and
+        before anything else, so a refused action reads and writes nothing but the count, and holds no worker or
+        lock. The count is kept in the database, so every process serving the user shares it."""
+        if self.rate_limit is None:
+            return
+        with self.db.as_user(user_id) as conn:
+            row = conn.execute(
+                "SELECT app.take_call(%s, %s) AS wait", (self.rate_limit.calls, self.rate_limit.window_seconds)
+            ).fetchone()
+        if row and row["wait"]:
+            raise RateLimited(int(row["wait"]))
 
     def _reserve(self) -> threading.BoundedSemaphore | None:
         """A background worker for the step an action will start, or AtCapacity before anything is written."""
@@ -412,6 +443,7 @@ class Service:
     def recover(self, user_id: str, run_id: str) -> RunView:
         """Retry a run's current step from its last checkpoint, as `user_id`: a run that stopped on an error, or
         whose process ended mid-step. Steps with effects find their stored rows, so nothing is written twice."""
+        self.take_call(user_id)
         with self._locked(user_id, run_id, background=True) as (step, run):
             if run["status"] in CLOSED:
                 raise WrongState(str(run["id"]))
@@ -447,6 +479,7 @@ class Service:
     def ask(
         self, user_id: str, question: str, as_of: date, workflow: Literal["policy_qa", "policy_qa_agent"] = "policy_qa"
     ) -> RunView:
+        self.take_call(user_id)
         run_id, question_id = str(uuid4()), str(uuid4())
         with self.db.as_user(user_id) as conn:
             conn.execute(
@@ -473,6 +506,7 @@ class Service:
     def start_complaint(self, user_id: str, case_id: str) -> RunView:
         """Start the case's complaint run. A case has one open run at a time; while it has one, this raises
         RunOpen with that run's id."""
+        self.take_call(user_id)
         run_id = str(uuid4())
         # A worker, then the new run's lock, before the run is written: a full service writes nothing, and the run is
         # never visible without its lock held.
@@ -510,6 +544,7 @@ class Service:
         """Write the confirmed facts as the officer, then resume the run. The facts are committed before the run
         resumes: if a later step fails, the run is stopped there with the facts confirmed, and a retry continues
         from that step."""
+        self.take_call(user_id)
         with self._locked(user_id, run_id, background=True) as (step, run):
             self._expect_pause(run, "confirm_facts")
             with self.db.as_user(user_id) as conn:
@@ -527,6 +562,7 @@ class Service:
         before the run resumed) resumes the run with it, and a different one is refused with AlreadyDecided, with
         nothing written or resumed. To stop a letter that is approved but not yet queued, hand the run to a
         person."""
+        self.take_call(user_id)
         with self._locked(user_id, run_id, background=True) as (step, run):
             self._expect_pause(run, "approve")
             with self.db.as_user(user_id) as conn:

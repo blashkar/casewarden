@@ -17,6 +17,7 @@ WORLD = REPO / "corpus" / "out" / "world.json"
 # Ids not given in the world file are derived from it, so a reseed gives the same ids.
 NS = uuid.UUID("0b8e9d55-2f0e-4f39-a1f3-6c1d2b7e4a90")
 TABLES = [
+    "rate_counts",
     "audit",
     "outbox",
     "approvals",

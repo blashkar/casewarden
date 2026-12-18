@@ -59,6 +59,9 @@ class Settings:
     # How many steps of runs the agent service runs in the background at once; an action beyond that is refused
     # with 503 before it writes anything.
     step_workers: int = field(default_factory=lambda: int(_env("CW_STEP_WORKERS", "4")))
+    # Model-calling actions each user may make per window, across the API and the MCP server (docs/adr/0010).
+    rate_limit: int = field(default_factory=lambda: int(_env("CW_RATE_LIMIT", "30")))
+    rate_window_seconds: int = field(default_factory=lambda: int(_env("CW_RATE_WINDOW_SECONDS", "60")))
     step_budget: float = field(default_factory=lambda: float(_env("CW_STEP_BUDGET_SECONDS", str(STEP_BUDGET_SECONDS))))
 
     def dsn(self, role: str) -> str:
