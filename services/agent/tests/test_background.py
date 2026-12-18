@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -213,3 +214,52 @@ def test_a_step_the_executor_refuses_releases_the_worker_and_the_lock(db, fresh,
     assert (view["in_progress"], view["waiting_for"]) == (False, "confirm_facts")
     assert client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"])).status_code == 202
     assert settle(client, run_id, users["sam"])["waiting_for"] == "approve"
+
+
+def test_a_complaint_run_whose_first_step_never_started_can_be_retried(db, fresh, users, maria, admin, monkeypatch):
+    """The run is written, but its first step is never accepted: it reads as running, not in progress, and a retry
+    starts it from the beginning, so the case is not left blocked by its own open run."""
+    client = client_with(db, workers=1)
+    service = client.service
+    real = service._pool.submit
+    monkeypatch.setattr(service._pool, "submit", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("shut down")))
+    with pytest.raises(RuntimeError):
+        client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"]))
+    monkeypatch.setattr(service._pool, "submit", real)
+    run_id = str(admin.execute("SELECT id FROM app.runs WHERE case_id = %s", (maria["id"],)).fetchone()["id"])
+    view = client.get(f"/runs/{run_id}", headers=auth(users["sam"])).json()
+    assert (view["status"], view["in_progress"], view["waiting_for"]) == ("running", False, None)
+    assert client.post(f"/runs/{run_id}/retry", headers=auth(users["sam"])).status_code == 202
+    assert settle(client, run_id, users["sam"])["waiting_for"] == "confirm_facts"
+    n = admin.execute("SELECT count(*) AS n FROM app.runs WHERE case_id = %s", (maria["id"],)).fetchone()["n"]
+    assert n == 1
+
+
+def test_a_question_whose_step_never_started_is_answered_by_a_retry(db, fresh, users, admin, monkeypatch):
+    client = client_with(db)
+    service = client.service
+    real = service._invoke
+
+    def dies_before_starting(user_id, run, payload):
+        raise Crash("process ended")
+
+    monkeypatch.setattr(service, "_invoke", dies_before_starting)
+    with pytest.raises(Crash):
+        service.ask(users["sam"], "What is the overdraft fee?", date(2026, 5, 1))
+    monkeypatch.setattr(service, "_invoke", real)
+    run_id = str(admin.execute("SELECT id FROM app.runs ORDER BY created_at DESC LIMIT 1").fetchone()["id"])
+    assert client.post(f"/runs/{run_id}/retry", headers=auth(users["sam"])).status_code == 202
+    view = settle(client, run_id, users["sam"])
+    assert (view["status"], view["verify_result"]) == ("done", "ok")
+
+
+def test_a_finished_run_still_cannot_be_retried(db, fresh, users, maria):
+    client = client_with(db)
+    run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
+    settle(client, run_id, users["sam"])
+    client.post(f"/runs/{run_id}/facts", json=FACTS, headers=auth(users["sam"]))
+    settle(client, run_id, users["sam"])
+    approve(client, run_id, users["priya"])
+    assert settle(client, run_id, users["priya"])["outcome"] == "queued"
+    r = client.post(f"/runs/{run_id}/retry", headers=auth(users["priya"]))
+    assert r.status_code == 409 and r.json() == {"detail": "wrong_state"}

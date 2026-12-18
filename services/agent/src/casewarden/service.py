@@ -405,10 +405,24 @@ class Service:
         whose process ended mid-step. Steps with effects find their stored rows, so nothing is written twice."""
         run = self._run(user_id, run_id)  # first, so a run the caller may not see is never reported busy
         with self._step(run_id, background=True) as step:
+            if run["status"] in CLOSED:
+                raise WrongState(str(run["id"]))
             snapshot = self._snapshot(run)
-            if run["status"] in CLOSED or _waiting_for(snapshot) or not snapshot.next:  # closed, paused, finished
+            if snapshot.created_at is None:  # no checkpoint: its first step never started, so start it now
+                return self._go(user_id, run, self._first_step(user_id, run), step)
+            if _waiting_for(snapshot) or not snapshot.next:  # paused for a person, or finished
                 raise WrongState(str(run["id"]))
             return self._go(user_id, run, None, step)
+
+    def _first_step(self, user_id: str, run: dict[str, Any]) -> dict[str, Any]:
+        """What starts a run's graph: the same for a new run and for one whose first step never started."""
+        if run["workflow"] == "complaint":
+            return {"run_id": str(run["id"]), "case_id": str(run["case_id"]), "attempt": 0}
+        with self.db.as_user(user_id) as conn:
+            question = conn.execute("SELECT id FROM app.questions WHERE run_id = %s", (run["id"],)).fetchone()
+        if question is None:
+            raise NotFound(str(run["id"]))
+        return {"run_id": str(run["id"]), "question_id": str(question["id"]), "attempt": 0}
 
     def hand_to_person(self, user_id: str, run_id: str) -> RunView:
         """Close an open run as `needs_human`, as `user_id`: a run whose step keeps failing, or a draft an
@@ -439,7 +453,7 @@ class Service:
             )
         run = self._run(user_id, run_id)
         with self._step(run_id):  # a question is answered within the request, never in the background
-            return self._invoke(user_id, run, {"run_id": run_id, "question_id": question_id, "attempt": 0})
+            return self._invoke(user_id, run, self._first_step(user_id, run))
 
     def answer_text(self, user_id: str, answer_id: str) -> dict[str, Any] | None:
         with self.db.as_user(user_id) as conn:
@@ -474,7 +488,7 @@ class Service:
                     raise WrongState(str(case_id)) from None
                 raise RunOpen(str(open_run["id"])) from None
             run = self._run(user_id, run_id)
-            return self._go(user_id, run, {"run_id": run_id, "case_id": str(case_id), "attempt": 0}, step)
+            return self._go(user_id, run, self._first_step(user_id, run), step)
 
     def context_chunk_ids(self, user_id: str, run_id: str) -> list[str]:
         """The ids of the chunks the run's last retrieval found (ids only, never text)."""

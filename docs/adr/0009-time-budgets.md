@@ -24,7 +24,9 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   its status line, a polite live region, announces where the run stopped. Retry is offered only when no step is
   under way.
 - **A restart loses no action.** A process that dies mid-step takes its lock with it: the run stays `running`, not
-  in progress, and can be retried; steps with effects find their stored rows (ADR-0003). An action whose step never
+  in progress, and can be retried; steps with effects find their stored rows (ADR-0003). A run whose first step
+  never started (no checkpoint yet, for a complaint or a question) is started by Retry from the same first input
+  as a new run; a finished or closed run still cannot be retried. An action whose step never
   started is sent again: facts are rewritten, and a decision is recorded once per approver and draft. The run page
   then shows the decision already recorded with a single Continue, which resumes the run with it; a different
   decision is refused (`409 already_decided`, with the recorded one), writing and resuming nothing, so a control
@@ -60,7 +62,8 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   officer retries; a slower model needs a larger budget, set once.
 - Tests: an action answers `202` with its writes committed and the step finishes in the background; a second action
   during a step answers `run_busy`; a full service answers `503` and writes nothing; a step whose process dies
-  leaves a retryable run; after an interrupted resume, the same decision queues the letter once, a different one is
+  leaves a retryable run; a complaint or question run whose first step never started is started by a retry, with
+  one run for the case; a finished run is not retried; after an interrupted resume, the same decision queues the letter once, a different one is
   refused with nothing queued, and a handoff closes the run with nothing queued; a worker and the run lock are
   released when taking the lock fails or the executor refuses the step; a call that could not end
   before the deadline is not started; the budget defaults agree; the browser flows pass unchanged.
