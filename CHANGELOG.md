@@ -19,6 +19,9 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Checkpoint tables are created once:** the migration (`casewarden-migrate`, the stack's setup service) creates
+  LangGraph's checkpoint tables as `cw_checkpoint`, under an advisory lock; the API and the MCP server only check
+  they are there and current, and fail with a clear message if not. A start-up failure closes every pool opened.
 - **Library spans leave content-free:** on the agent service, spans from the MCP SDK and any other library are
   exported with an allowlist of attributes, known values only where a client chooses them, and no exception
   events or status messages; the process-wide propagator is W3C trace context only, so no library reads baggage.

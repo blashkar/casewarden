@@ -360,23 +360,30 @@ def write_api_files(argv: list[str] | None = None) -> None:
 
 
 def build_service() -> Service:
+    """The service as deployed. A failure at start-up (the embedder, the checkpoint tables, anything) closes every
+    pool opened so far, so the process exits at once instead of waiting on their worker threads."""
     s = settings()
     db = Database(s.dsn("cw_app"))
-    embedder = make_embedder(s.embedder, s.ollama_url, REPO / ".cache" / "embeddings")
+    checkpointer = None
     try:
+        embedder = make_embedder(s.embedder, s.ollama_url, REPO / ".cache" / "embeddings")
         check_embedder(db.embed_models(), embedder.name)  # fail at startup, not with quietly poor answers
-    except Exception:
+        checkpointer = postgres_checkpointer(s.dsn("cw_checkpoint"))  # checks the migration's tables are there
+        return Service(
+            db,
+            make_model(s.model, s.ollama_url, s.ollama_model),
+            embedder,
+            checkpointer,
+            step_budget=s.step_budget,
+            step_workers=s.step_workers,
+            rate_limit=RateLimit(s.rate_limit, s.rate_window_seconds),
+        )
+    except BaseException:
+        if checkpointer is not None:
+            checkpointer.conn.close()  # type: ignore[union-attr]
+            postgres_checkpointer.cache_clear()
         db.close()
         raise
-    return Service(
-        db,
-        make_model(s.model, s.ollama_url, s.ollama_model),
-        embedder,
-        postgres_checkpointer(s.dsn("cw_checkpoint")),
-        step_budget=s.step_budget,
-        step_workers=s.step_workers,
-        rate_limit=RateLimit(s.rate_limit, s.rate_window_seconds),
-    )
 
 
 def main(argv: list[str] | None = None) -> None:

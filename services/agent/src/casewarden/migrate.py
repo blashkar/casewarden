@@ -91,7 +91,7 @@ def apply(conn: psycopg.Connection, migrations: Path = MIGRATIONS) -> list[str]:
         conn.execute("INSERT INTO public.schema_migrations (name, sha256) VALUES (%s, %s)", (path.name, digest))
         applied.append(path.name)
     hand_definers(conn, "cw_acl")
-    # The checkpointer's own schema; its tables are created by langgraph's setup() as cw_checkpoint.
+    # The checkpointer's own schema; its tables are created by langgraph's setup() as cw_checkpoint, in migrate().
     conn.execute("CREATE SCHEMA IF NOT EXISTS lg AUTHORIZATION cw_checkpoint")
     conn.execute("ALTER ROLE cw_checkpoint SET search_path = lg")
     conn.execute("REVOKE ALL ON SCHEMA lg FROM PUBLIC")
@@ -140,11 +140,17 @@ def connect_when_ready(
             pause = min(pause * 2, 4.0)
 
 
-def migrate(dsn: str | None = None) -> list[str]:
+def migrate(dsn: str | None = None, checkpoint_dsn: str | None = None) -> list[str]:
+    """Create the roles, apply the migrations, then create or upgrade LangGraph's checkpoint tables as
+    cw_checkpoint. This is the only place the checkpoint tables are created; services only check them."""
+    from .checkpoints import create_tables
+
     with connect_when_ready(dsn or settings().dsn("postgres")) as conn:
         with conn.transaction():
             create_roles(conn)
-            return apply(conn)
+            applied = apply(conn)
+    create_tables(checkpoint_dsn or settings().dsn("cw_checkpoint"))
+    return applied
 
 
 def main(argv: list[str] | None = None) -> None:
