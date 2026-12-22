@@ -27,6 +27,17 @@ headers that link them come from another process.
   (Next.js) adds spans of its own once a tracer provider exists; they are exported with their timing, a short list
   of attributes (route template, method, status, span type) and a name with any URL, query or id removed, and
   without events or status messages.
+- **Libraries' spans leave content-free on the agent service too.** The MCP SDK traces every request itself,
+  and other libraries trace once a provider exists. Their spans can carry an exception's message (in an event or
+  the status) or a value a client chose (a tool or method name). Every exporter on the agent service sits behind
+  `ContentFreeExporter`: casewarden's own spans pass unchanged, and any other scope keeps its ids, timing, links,
+  kind and status code, an allowlist of attributes (method, tool, protocol version, operation, error type, response
+  code, HTTP method and route), with the values a client controls kept only when known (the SDK's MCP methods and
+  versions, the tools the server registers) and anything else replaced by `other`; events and the status
+  description are dropped. The MCP SDK's middleware stays: what it records is reduced on the way out.
+- **One propagator per process.** The agent service sets W3C trace context as the process-wide propagator, so
+  a library that extracts through it (the MCP SDK, from a request's `_meta`) links to a caller's trace and never
+  reads baggage.
 - **Nothing leaves unless configured.** As on the agent service, spans are created and dropped unless
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and then go only to that OTLP endpoint: an operator's own collector. No
   hosted service is involved, and LangSmith tracing stays off (SECURITY.md relies on it).
@@ -36,13 +47,15 @@ headers that link them come from another process.
 - One trace id finds everything one action caused, across both processes and the worker thread.
 - The web server registers an OpenTelemetry provider at start (`instrumentation.ts`); with no endpoint it costs a
   span per call and sends nothing.
-- The MCP server's tool spans come from the MCP SDK; MCP clients link to them through `_meta`, not through these
-  headers.
+- The MCP server's request spans come from the MCP SDK; an MCP client links them to its trace through `_meta`,
+  read with the same W3C-only propagator.
 - Tests: the service joins a caller's trace for the request, the background step's nodes and the model calls, with
   the sampled flag set or not; malformed headers are ignored; baggage never reaches a span; a request has exactly one
-  span (`tests/test_telemetry.py`). The web server sends `traceparent` that continues the action's trace with its
-  call as parent, exports no body, token, id or refusal text, ignores a browser's `traceparent`, and strips URLs,
-  queries, events and messages from framework spans (`apps/web/tests/tracing.test.ts`). In the browser suite, the
-  stack exports to a local OTLP sink, and starting a complaint yields one trace holding the web server's call, the
-  API request as its child and the background step's nodes and model call, with no complaint text, name, token or
-  cookie (`apps/web/e2e/tracing.spec.ts`).
+  span; an MCP tool's failure message and a client-chosen tool name never reach an exported span, while a raw
+  exporter beside it shows they were there; any library's exception event and status message are dropped; the MCP
+  SDK's extraction yields no baggage (`tests/test_telemetry.py`). The web server sends `traceparent` that continues
+  the action's trace with its call as parent, exports no body, token, id or refusal text, ignores a browser's
+  `traceparent`, and strips URLs, queries, events and messages from framework spans
+  (`apps/web/tests/tracing.test.ts`). In the browser suite, the stack exports to a local OTLP sink, and starting a
+  complaint yields one trace holding the web server's call, the API request as its child and the background step's
+  nodes and model call, with no complaint text, name, token or cookie (`apps/web/e2e/tracing.spec.ts`).

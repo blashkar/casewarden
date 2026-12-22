@@ -8,6 +8,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.trace import StatusCode
 
 from casewarden.api import create_app, mint_token
 from casewarden.checkpoints import postgres_checkpointer
@@ -210,3 +211,82 @@ def test_a_request_has_one_span_and_it_is_casewardens(spans, db, users):
     spans.clear()
     client.get("/me?x=1", headers=as_user(users["sam"]))
     assert [s.name for s in spans.get_finished_spans()] == ["http.request"]
+
+
+# ---- spans from libraries (the MCP SDK and any other) ---------------------------------------------------------------
+
+CANARY = "CANARY-the-customer-wrote-this"
+
+
+def test_an_mcp_failure_leaves_no_text_in_an_exported_span(spans, raw_spans):
+    """The MCP SDK traces every request: a failure's message goes in its status, and a tool name a client chose
+    goes in the span's name and attributes. Exported, neither is there; the method and the error code are."""
+    import asyncio
+
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from mcp.shared.exceptions import MCPError
+
+    server = MCPServer(name="failing-tools")
+
+    @server.tool()
+    def fails(note: str) -> str:
+        raise MCPError(-32000, f"{CANARY}: {note}")
+
+    @server.tool()
+    def breaks(note: str) -> str:
+        raise RuntimeError(f"{CANARY}: {note}")
+
+    async def calls():
+        async with Client(server) as client:
+            for tool in ("fails", "breaks", f"no-such-tool-{CANARY}"):
+                try:
+                    await client.call_tool(tool, {"note": CANARY})
+                except MCPError:
+                    pass
+
+    spans.clear()
+    raw_spans.clear()
+    asyncio.run(calls())
+
+    exported = spans.get_finished_spans()
+    assert CANARY in dump(raw_spans.get_finished_spans())  # control: without the wrapper, the text is there
+    assert CANARY not in dump(exported)
+    tool_calls = [s for s in exported if s.attributes.get("mcp.method.name") == "tools/call"]
+    assert len(tool_calls) == 3 and all(s.status.status_code == StatusCode.ERROR for s in tool_calls)
+    assert {s.name for s in tool_calls} == {"tools/call other"}
+    assert {s.attributes.get("error.type") for s in tool_calls} >= {"-32000", "tool_error"}
+
+
+def test_any_librarys_span_keeps_its_codes_and_loses_its_text(spans, raw_spans):
+    from opentelemetry import trace
+
+    spans.clear()
+    raw_spans.clear()
+    with trace.get_tracer("some.http.library").start_as_current_span(
+        f"GET /search?q={CANARY}", record_exception=False, set_status_on_exception=False
+    ) as span:
+        span.set_attributes(
+            {"url.full": f"http://x/search?q={CANARY}", "db.statement": CANARY, "http.response.status_code": 500}
+        )
+        span.set_attribute("error.type", "ValueError")
+        span.record_exception(ValueError(CANARY))
+        span.set_status(StatusCode.ERROR, CANARY)
+
+    assert CANARY in dump(raw_spans.get_finished_spans())
+    (out,) = spans.get_finished_spans()
+    assert CANARY not in dump([out])
+    assert out.name == "some.http.library" and not out.events and out.status.description is None
+    assert dict(out.attributes) == {"http.response.status_code": 500, "error.type": "ValueError"}
+    assert out.status.status_code == StatusCode.ERROR and out.context.trace_id == span.get_span_context().trace_id
+
+
+def test_libraries_read_trace_context_without_baggage():
+    """The process-wide propagator is W3C trace context only, so the MCP SDK, which extracts a request's `_meta`
+    through it, links a span to a caller's trace and never reads baggage."""
+    from mcp.shared._otel import extract_trace_context
+    from opentelemetry import baggage, propagate
+
+    assert propagate.get_global_textmap().fields == {"traceparent", "tracestate"}
+    context = extract_trace_context({"traceparent": traceparent(), "baggage": f"note={CANARY}"})
+    assert context is not None and baggage.get_all(context) == {}

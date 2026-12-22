@@ -13,18 +13,25 @@ never read, and the caller's sampled flag decides nothing, since every span is r
 from __future__ import annotations
 
 import os
+import re
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import wraps
 from typing import Any
 
-from opentelemetry import trace
+from opentelemetry import propagate, trace
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    ConsoleSpanExporter,
+    SpanExporter,
+    SpanExportResult,
+    SpanProcessor,
+)
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON
-from opentelemetry.trace import SpanKind, StatusCode
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 tracer = trace.get_tracer("casewarden")
@@ -47,14 +54,124 @@ def caller_context(headers: Mapping[str, str]) -> Context | None:
     return context if trace.get_current_span(context).get_span_context().is_valid else None
 
 
+# ---- what leaves the process ---------------------------------------------------------------------------------------
+
+# Libraries trace too: the MCP SDK, and any other that finds a tracer provider. Their spans can carry an exception's
+# message (in an event or the status) or a value a client chose (a tool or method name). casewarden's own spans are
+# content-free by construction (tests/test_telemetry.py); every other span leaves with an allowlist of attributes,
+# values a client controls kept only when known, no events and no status message: the code stays, the text goes.
+FOREIGN_ATTRIBUTES = frozenset(
+    {
+        "mcp.method.name",
+        "mcp.protocol.version",
+        "gen_ai.operation.name",
+        "gen_ai.tool.name",
+        "error.type",
+        "rpc.response.status_code",
+        "http.request.method",
+        "http.response.status_code",
+        "http.route",
+    }
+)
+_CODE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,63}|-?[0-9]{1,6}")  # a class name, an enum or a numeric code
+OTHER = "other"
+
+
+def _mcp_names() -> tuple[frozenset[str], frozenset[str]]:
+    """The MCP methods and protocol versions the SDK knows: a client can name anything, so only these are kept."""
+    from mcp.types import methods
+
+    pairs = [*methods.CLIENT_REQUESTS, *methods.CLIENT_NOTIFICATIONS]
+    return frozenset(m for m, _ in pairs), frozenset(v for _, v in pairs)
+
+
+MCP_METHODS, MCP_VERSIONS = _mcp_names()
+KNOWN_TOOLS: set[str] = set()  # filled by the MCP server with the tools it registers
+
+
+def _known(key: str, value: Any) -> Any:
+    known = {
+        "mcp.method.name": MCP_METHODS,
+        "mcp.protocol.version": MCP_VERSIONS,
+        "gen_ai.tool.name": KNOWN_TOOLS,
+        "gen_ai.prompt.name": frozenset(),
+        "gen_ai.operation.name": frozenset({"execute_tool"}),
+    }.get(key)
+    if known is not None:
+        return value if value in known else OTHER
+    if isinstance(value, bool | int | float):
+        return value
+    return value if isinstance(value, str) and _CODE.fullmatch(value) else OTHER
+
+
+def _own(span: ReadableSpan) -> bool:
+    scope = span.instrumentation_scope.name if span.instrumentation_scope else ""
+    return scope == "casewarden" or scope.startswith("casewarden.")
+
+
+def content_free(span: ReadableSpan) -> ReadableSpan:
+    """The span as it may leave the process. casewarden's own spans are unchanged; another library's keep their
+    identity, timing, links, kind and status code, the allowlisted attributes with safe values, and a name built
+    from those values (an MCP span names its method and known tool, anything else its scope)."""
+    if _own(span):
+        return span
+    attributes = {k: _known(k, v) for k, v in (span.attributes or {}).items() if k in FOREIGN_ATTRIBUTES}
+    if "mcp.method.name" in attributes:
+        name = " ".join(str(attributes[k]) for k in ("mcp.method.name", "gen_ai.tool.name") if k in attributes)
+    else:
+        name = span.instrumentation_scope.name if span.instrumentation_scope else OTHER
+    return ReadableSpan(
+        name=name,
+        context=span.context,
+        parent=span.parent,
+        resource=span.resource,
+        attributes=attributes,
+        events=(),
+        links=span.links,
+        kind=span.kind,
+        status=Status(span.status.status_code),
+        start_time=span.start_time,
+        end_time=span.end_time,
+        instrumentation_scope=span.instrumentation_scope,
+    )
+
+
+class ContentFreeExporter(SpanExporter):
+    """Passes every span through `content_free` on its way to `inner`."""
+
+    def __init__(self, inner: SpanExporter):
+        self.inner = inner
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        return self.inner.export([content_free(s) for s in spans])
+
+    def shutdown(self) -> None:
+        self.inner.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return self.inner.force_flush(timeout_millis)
+
+
+def exporting(exporter: SpanExporter) -> SpanProcessor:
+    """How every exporter is attached: batched, behind `ContentFreeExporter`."""
+    return BatchSpanProcessor(ContentFreeExporter(exporter))
+
+
+def use_w3c_propagation() -> None:
+    """The process-wide propagator is W3C trace context only. Libraries that read or write trace context through
+    the global propagator (the MCP SDK, from a request's `_meta`) then never read baggage."""
+    propagate.set_global_textmap(_W3C)
+
+
 def setup(service_name: str) -> TracerProvider:
+    use_w3c_propagation()
     provider_ = provider(service_name)
     if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-        provider_.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+        provider_.add_span_processor(exporting(OTLPSpanExporter()))
     if os.environ.get("CW_TRACE_CONSOLE") == "1":
-        provider_.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
+        provider_.add_span_processor(exporting(ConsoleSpanExporter()))
     trace.set_tracer_provider(provider_)
     return provider_
 

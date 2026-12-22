@@ -515,7 +515,7 @@ def test_a_run_is_not_handed_over_while_a_step_is_running(db, fresh, users):
 
 @pytest.fixture()
 def without_orjson(monkeypatch):
-    """Every way of reaching orjson's encoder or decoder raises: its module and any name bound from it elsewhere.
+    """Every way of reaching orjson's functions raises: its module and any name bound to one of them elsewhere.
 
     orjson is in the image only as a dependency of libraries (LangSmith, the LangGraph SDK and store) whose orjson
     code paths casewarden does not use; SECURITY.md records why its unfixed advisories therefore do not apply."""
@@ -526,10 +526,12 @@ def without_orjson(monkeypatch):
     def refused(*_a, **_k):
         raise AssertionError("orjson was called")
 
-    originals = {orjson.dumps, orjson.loads}
+    # By identity, whatever a module calls it (`from orjson import dumps as _dumps` included); classes (its errors,
+    # Fragment) are not entry points.
+    entry_points = {id(v) for v in vars(orjson).values() if callable(v) and not isinstance(v, type)}
     for module in list(sys.modules.values()):
-        for name in ("dumps", "loads"):
-            if getattr(module, name, None) in originals:
+        for name, value in list(getattr(module, "__dict__", {}).items()):
+            if id(value) in entry_points:
                 monkeypatch.setattr(module, name, refused)
 
 
@@ -538,3 +540,21 @@ def test_no_request_reaches_orjson(without_orjson, client, users, admin, seeded)
     q = seeded["questions"][0]
     r = client.post("/questions", json={"question": q["question"], "as_of": q["as_of"]}, headers=auth(users["sam"]))
     assert r.status_code == 200
+
+
+@pytest.fixture()
+def a_module_binding_orjson_under_another_name(monkeypatch):
+    import sys
+    import types
+
+    import orjson
+
+    module = types.ModuleType("casewarden_test_alias")
+    module._encode = orjson.dumps  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    return module
+
+
+def test_the_orjson_guard_catches_a_renamed_binding(a_module_binding_orjson_under_another_name, without_orjson):
+    with pytest.raises(AssertionError, match="orjson was called"):
+        a_module_binding_orjson_under_another_name._encode({"a": 1})
