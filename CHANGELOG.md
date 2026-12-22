@@ -19,6 +19,10 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **One trace per action:** the web server sends W3C trace context to the agent service, so one trace holds the
+  server action, the API request, the step it starts in the background and its nodes and model calls. Incoming
+  headers are untrusted (W3C only, no baggage, malformed ignored, sampling unaffected); FastAPI's own telemetry is
+  off; the web server exports only content-free spans, and only to a configured OTLP endpoint (ADR-0012).
 - **Known advisories without a fix:** orjson's unfixed advisories are assessed in SECURITY.md as unreachable from
   casewarden, with a test that fails if any request reaches orjson; LangSmith tracing is off in the image. The
   agent image no longer carries uv's download cache (smaller, and each finding is reported once). CI's unit tests

@@ -155,7 +155,14 @@ User = Annotated[str, Depends(current_user)]
 
 def create_app(service: Service, secret: str) -> FastAPI:
     errors: dict[int | str, dict[str, Any]] = {code: {"model": out.Problem} for code in (401, 403, 404, 409, 429, 503)}
-    app = FastAPI(title="casewarden agent service", version="0.2.0", responses=errors)
+    # FastAPI's own telemetry stays off: it would record raw paths and queries, read baggage and record exception
+    # messages. The request span is telemetry.http_middleware's, with the route template and the caller's trace.
+    app = FastAPI(
+        title="casewarden agent service",
+        version="0.2.0",
+        responses=errors,
+        telemetry={"tracing": False, "metrics": False, "logs": False, "operation_spans": False},
+    )
     app.state.token_secret = secret
     app.middleware("http")(telemetry.http_middleware())
 

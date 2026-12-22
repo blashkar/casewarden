@@ -1,6 +1,8 @@
 import "server-only";
+import { context, propagation, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { mintAgentToken } from "./tokens";
 import { setting } from "./env";
+import { pathTemplate, SCOPE } from "./tracing";
 import type { Problem } from "./types";
 
 export class AgentError extends Error {
@@ -27,15 +29,50 @@ export function agentTimeoutMs(stepBudgetSeconds: number): number {
 
 /** Calls the agent service as `userId`, with a token minted for this one call. Runs on the server only. If the
  * wait runs out, the step may still be running on the service: that is reported as `still_working`, never as a
- * refusal. */
+ * refusal.
+ *
+ * Each call is a client span (method, path template, status; never the body, token or ids) and sends its trace
+ * context, so the service's spans for the request and the step it starts join this trace. */
 export async function agent<T>(userId: string, path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const method = init?.method ?? "GET";
+  const template = pathTemplate(path);
+  return trace.getTracer(SCOPE).startActiveSpan(
+    `agent ${method} ${template}`,
+    { kind: SpanKind.CLIENT, attributes: { "http.request.method": method, "url.template": template } },
+    async (span) => {
+      try {
+        return await call<T>(userId, path, method, init?.body, (status) =>
+          span.setAttribute("http.response.status_code", status),
+        );
+      } catch (e) {
+        // A code, never the refusal's text: the two outcomes this client names itself, or the status.
+        const own = e instanceof AgentError && (e.detail === "unavailable" || e.detail === "still_working");
+        span.setAttribute("error.type", own ? e.detail : e instanceof AgentError ? String(e.status) : "error");
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw e;
+      } finally {
+        span.end();
+      }
+    },
+  );
+}
+
+async function call<T>(
+  userId: string,
+  path: string,
+  method: string,
+  payload: unknown,
+  answered: (status: number) => void,
+): Promise<T> {
   const token = await mintAgentToken(userId, setting("CW_TOKEN_SECRET"));
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  propagation.inject(context.active(), headers); // traceparent and tracestate, when tracing is on
   let res: Response;
   try {
     res = await fetch(`${setting("CW_AGENT_URL", "http://127.0.0.1:8100")}${path}`, {
-      method: init?.method ?? "GET",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+      method,
+      headers,
+      body: payload === undefined ? undefined : JSON.stringify(payload),
       cache: "no-store",
       signal: AbortSignal.timeout(
         agentTimeoutMs(Number(setting("CW_STEP_BUDGET_SECONDS", String(STEP_BUDGET_SECONDS)))),
@@ -45,6 +82,7 @@ export async function agent<T>(userId: string, path: string, init?: { method?: s
     if (e instanceof Error && e.name === "TimeoutError") throw new AgentError(504, "still_working");
     throw new AgentError(503, "unavailable");
   }
+  answered(res.status);
   if (!res.ok) {
     // Problem is every error body the service declares; a request validation error has a list in `detail`.
     const body = (await res.json().catch(() => ({}))) as Partial<Problem> | { detail?: unknown; rule?: undefined };
