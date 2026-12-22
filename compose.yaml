@@ -69,6 +69,8 @@ services:
       CW_APP_PASSWORD: ${CW_APP_PASSWORD:?set it in .env}
       CW_CHECKPOINT_PASSWORD: ${CW_CHECKPOINT_PASSWORD:?set it in .env}
       CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
+      # Traces go to an operator's own OTLP collector only when this is set; empty, nothing is exported.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${CW_OTLP_ENDPOINT:-}
     command: ["casewarden-api", "--host", "0.0.0.0", "--port", "8100"]
     ports: ["127.0.0.1:8100:8100"]
     depends_on:
@@ -103,6 +105,7 @@ services:
       CW_DEMO_LOGIN: ${CW_DEMO_LOGIN:-0}
       CW_AGENT_URL: http://api:8100
       CW_STEP_BUDGET_SECONDS: ${CW_STEP_BUDGET_SECONDS:-300}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${CW_OTLP_ENDPOINT:-}
       # Demo login in a production build needs this as well as CW_DEMO_LOGIN=1; this stack is local only.
       CW_LOCAL_DEMO: "1"
       # Plain http on loopback: the session cookie cannot be Secure here. Never set this in a deployment.
@@ -146,6 +149,23 @@ services:
     security_opt: [no-new-privileges:true]
     depends_on:
       web: { condition: service_healthy }
+
+  # For the UX suite only (`--profile e2e`): receives the traces of the API, the MCP server and the web server
+  # (`make e2e` sets CW_OTLP_ENDPOINT to it), so a test can check that one trace spans them. Test code, mounted.
+  otlp-sink:
+    profiles: [e2e]
+    image: casewarden-agent:local
+    command: ["python", "/sink/otlp_sink.py", "--port", "4318"]
+    volumes:
+      - ./services/agent/tests/otlp_sink.py:/sink/otlp_sink.py:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4318/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
 
 volumes:
   pgdata:

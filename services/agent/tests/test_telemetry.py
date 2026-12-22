@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -118,3 +119,94 @@ def test_a_failing_node_marks_its_span(spans):
         traced_node("draft", "model_cited", boom)({"run_id": "r"}, None)
     (span,) = spans.get_finished_spans()
     assert span.name == "node.draft" and span.status.status_code == StatusCode.ERROR
+
+
+# ---- the caller's trace (W3C traceparent) --------------------------------------------------------------------------
+
+TRACE_ID, PARENT_ID = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+
+
+def traceparent(flags: str = "01") -> str:
+    return f"00-{TRACE_ID}-{PARENT_ID}-{flags}"
+
+
+def checkpointer():
+    return postgres_checkpointer(settings().dsn("cw_checkpoint"))
+
+
+def background_client(db) -> TestClient:
+    """A service that runs steps on its worker pool, as deployed, so a step's spans come from another thread."""
+    return TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer(), step_workers=2), SECRET))
+
+
+def as_user(user_id: str, **headers: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {mint_token(user_id, SECRET)}", **headers}
+
+
+def settled(client, run_id: str, user_id: str) -> None:
+    end = time.monotonic() + 10
+    while client.get(f"/runs/{run_id}", headers=as_user(user_id)).json()["in_progress"]:
+        assert time.monotonic() < end, "the step did not finish"
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("flags", ["01", "00"], ids=["sampled", "not-sampled"])
+def test_a_request_and_its_background_step_join_the_callers_trace(spans, db, fresh, users, flags):
+    """The web server's span is the parent of the API request, and the step the request starts on a worker thread
+    (its node and model spans) is in the same trace. The caller's sampled flag changes nothing: all is recorded."""
+    client = background_client(db)
+    case = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
+    spans.clear()
+    headers = as_user(users["sam"], traceparent=traceparent(flags), tracestate="web=1")
+    run = client.post("/complaints", json={"case_id": case["id"]}, headers=headers).json()
+    settled(client, run["run_id"], users["sam"])
+
+    finished = spans.get_finished_spans()
+    request = next(s for s in finished if s.name == "http.request" and s.attributes["http.route"] == "/complaints")
+    assert request.context.trace_id == int(TRACE_ID, 16) and request.context.trace_flags.sampled
+    assert request.parent is not None and request.parent.span_id == int(PARENT_ID, 16) and request.parent.is_remote
+    step = [s for s in finished if s.attributes.get("casewarden.run_id") == run["run_id"]]
+    assert {"node.classify", "node.confirm_facts"} <= {s.name for s in step}, {s.name for s in step}
+    assert {s.context.trace_id for s in step} == {int(TRACE_ID, 16)}
+    models = [s for s in finished if s.name == "model.extract_facts"]
+    assert models and {s.context.trace_id for s in models} == {int(TRACE_ID, 16)}
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "",
+        "not-a-traceparent",
+        f"00-{'0' * 32}-{PARENT_ID}-01",  # an all-zero trace id is invalid
+        f"00-{TRACE_ID}-{'0' * 16}-01",  # so is an all-zero parent id
+        f"ff-{TRACE_ID}-{PARENT_ID}-01",  # version ff is forbidden
+        f"00-{TRACE_ID.upper()}-{PARENT_ID}-01",  # upper-case hex is not W3C
+        f"00-{TRACE_ID}-{PARENT_ID}-01-extra",  # version 00 has exactly four fields
+        "00-" + "a" * 5000,
+    ],
+)
+def test_a_malformed_traceparent_is_ignored_and_never_an_error(spans, db, users, header):
+    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), SECRET))
+    spans.clear()
+    r = client.get("/me", headers=as_user(users["sam"], traceparent=header, tracestate="=,%%%," * 40))
+    assert r.status_code == 200
+    request = next(s for s in spans.get_finished_spans() if s.name == "http.request")
+    assert request.parent is None and request.context.trace_id != int(TRACE_ID, 16)
+
+
+def test_baggage_from_a_caller_never_reaches_a_span(spans, db, users):
+    """Only trace context is read; baggage, which could carry anything, is ignored."""
+    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), SECRET))
+    spans.clear()
+    carried = "question=what-is-my-balance"
+    r = client.get("/me", headers=as_user(users["sam"], traceparent=traceparent(), baggage=carried))
+    assert r.status_code == 200 and "what-is-my-balance" not in dump(spans.get_finished_spans())
+
+
+def test_a_request_has_one_span_and_it_is_casewardens(spans, db, users):
+    """The framework adds no spans of its own (raw paths, queries, baggage, exception messages): the request span is
+    the one that records the route template only."""
+    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), SECRET))
+    spans.clear()
+    client.get("/me?x=1", headers=as_user(users["sam"]))
+    assert [s.name for s in spans.get_finished_spans()] == ["http.request"]

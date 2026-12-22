@@ -293,6 +293,7 @@ step. A test that only passes on its one retry fails the run.
 - [ADR-0009](docs/adr/0009-time-budgets.md) Steps run in the background, within a time budget
 - [ADR-0010](docs/adr/0010-rate-limits.md) Per-user rate limits, counted in the database
 - [ADR-0011](docs/adr/0011-readiness.md) Liveness and readiness
+- [ADR-0012](docs/adr/0012-trace-propagation.md) One trace from the web server to the model call
 
 The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.
@@ -303,7 +304,9 @@ Built (v0.2.0; see the [changelog](CHANGELOG.md)):
 - the database layer, the retrieval pipeline, both question workflows and the complaint workflow;
 - the HTTP API, the MCP server and the dispatcher;
 - the TypeScript web front end, with browser tests;
-- a one-command local stack, OpenTelemetry tracing with content off;
+- a one-command local stack, OpenTelemetry tracing with content off, one trace from the web server's action through
+  the API request and its background step to each model call (W3C trace context), exported only to an OTLP
+  endpoint you configure;
 - the evaluation world, the retrieval and stage ablations, the vector-index study under RLS, the injected-letter
   study, and the development evaluation.
 

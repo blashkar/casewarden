@@ -25,12 +25,13 @@ WORLD_PATH = REPO / "corpus" / "out" / "world.json"
 def spans():
     """One in-memory exporter for the whole session; the global tracer provider can be set only once."""
     from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+    from casewarden import telemetry
+
     exporter = InMemorySpanExporter()
-    provider = TracerProvider()
+    provider = telemetry.provider("casewarden-test")  # the services' own sampling
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     trace.set_tracer_provider(provider)
     return exporter
