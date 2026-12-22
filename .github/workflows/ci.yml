@@ -4,6 +4,10 @@ name: ci
 on:
   push:
   pull_request:
+  # Weekly as well, so a new advisory against unchanged images or dependencies is found without a code change.
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -109,6 +113,63 @@ jobs:
         run: docker compose --profile e2e up -d --build --wait
       - name: UX regression suite
         run: make e2e
+      # Supply chain, on exactly the images this job built and tested. Syft and Trivy are downloaded at the pinned
+      # versions by their pinned actions; Trivy's vulnerability database comes from Aqua Security's public registry
+      # (mirror.gcr.io, then ghcr.io). The SBOMs are kept as artifacts, never committed.
+      - name: SBOM of the agent image (SPDX)
+        if: ${{ !cancelled() }}
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: casewarden-agent:local
+          format: spdx-json
+          output-file: sbom-agent.spdx.json
+          syft-version: v1.58.0
+          upload-artifact: false
+      - name: SBOM of the web image (SPDX)
+        if: ${{ !cancelled() }}
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: casewarden-web:local
+          format: spdx-json
+          output-file: sbom-web.spdx.json
+          syft-version: v1.58.0
+          upload-artifact: false
+      - name: Keep the SBOMs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom-*.spdx.json
+          retention-days: 90
+      - name: Scan the agent image (fails on fixable HIGH or CRITICAL)
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: casewarden-agent:local
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+      - name: Scan the web image (fails on fixable HIGH or CRITICAL)
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          skip-setup-trivy: true
+          scan-type: image
+          image-ref: casewarden-web:local
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+      - name: Report HIGH and CRITICAL findings with no fix yet (not failing)
+        if: ${{ !cancelled() }}
+        run: |
+          for image in casewarden-agent:local casewarden-web:local; do
+            trivy image --quiet --severity HIGH,CRITICAL --exit-code 0 --ignorefile .trivyignore.yaml "$image"
+          done
       - name: Logs on failure
         if: failure()
         run: docker compose logs --no-color | tail -300
@@ -121,6 +182,25 @@ jobs:
             apps/web/playwright-report
             apps/web/test-results
           retention-days: 7
+
+  # Locked dependencies against advisory databases: PyPI's and OSV for the agent (pip-audit), the npm registry's for
+  # the web front end's production packages (pnpm audit). Fails on a fixable advisory; see CONTRIBUTING.md.
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv (action and uv version both pinned)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.33"
+      - name: pnpm via corepack (version and hash pinned in package.json)
+        working-directory: apps/web
+        run: corepack enable && corepack install
+      - name: Audit the locked dependencies
+        run: make audit
 
   secrets:
     runs-on: ubuntu-24.04

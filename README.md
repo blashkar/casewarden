@@ -307,9 +307,11 @@ Built (v0.2.0; see the [changelog](CHANGELOG.md)):
 - the evaluation world, the retrieval and stage ablations, the vector-index study under RLS, the injected-letter
   study, and the development evaluation.
 
-CI runs lint, types, the Python and TypeScript tests, the browser tests against the built stack, a secret scan of
-the whole history, and the private-data, review-id and container-secret checks. CodeQL scans the Python and
-TypeScript code, and Dependabot proposes grouped dependency updates weekly. See [SECURITY.md](SECURITY.md) to
+CI runs lint, types, the Python and TypeScript tests, the browser tests against the built stack, a secret scan of the
+whole history, and the private-data, review-id and container-secret checks. CodeQL scans the Python and TypeScript
+code; both container images get an SBOM (SPDX, kept as a build artifact) and a vulnerability scan that fails on
+fixable high or critical findings, and the locked Python and npm dependencies are audited (`make audit`), on every
+change and weekly; and Dependabot proposes grouped dependency updates weekly. See [SECURITY.md](SECURITY.md) to
 report a vulnerability.
 
 Not built yet:

@@ -19,6 +19,10 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Supply chain in CI:** both images get an SBOM (SPDX, kept as an artifact) and a Trivy scan that fails on fixable
+  high or critical findings; the locked Python and npm dependencies are audited (`make audit`); CI also runs weekly.
+  Findings set aside need a reason and an expiry date. The images upgrade Debian packages at build time and leave
+  out the package managers they do not use (pip in the agent image, npm and corepack in the web image).
 - **Readiness:** `GET /ready` on the API and the MCP server answers `200` only when the database, the checkpointer
   and the stored vectors' embedder check out, and `503` with the failed check's code otherwise; `GET /health` stays
   liveness. Compose health checks use readiness, and the MCP server has one. Every connection pool, the

@@ -1,7 +1,7 @@
 AGENT := services/agent
 UV := uv --directory $(AGENT)
 
-.PHONY: help hooks up db e2e e2e-update down reset corpus corpus-eval eval-db injection seed check lint format test test-rls private web
+.PHONY: help hooks up db e2e e2e-update down reset corpus corpus-eval eval-db injection seed audit check lint format test test-rls private web
 
 help:
 	@echo "make up       build and start the whole stack (needs .env, see .env.example); web on :3000"
@@ -106,5 +106,9 @@ e2e:
 
 e2e-update:
 	$(MAKE) e2e E2E_ARGS="--update-snapshots"
+
+# Locked dependencies against advisory databases; fails on a fixable advisory (scripts/audit_dependencies.py).
+audit:
+	$(UV) run --group audit python ../../scripts/audit_dependencies.py
 
 check: lint test private web
