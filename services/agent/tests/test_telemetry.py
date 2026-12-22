@@ -227,7 +227,7 @@ def test_an_mcp_failure_leaves_no_text_in_an_exported_span(spans, raw_spans):
     from mcp.server.mcpserver import MCPServer
     from mcp.shared.exceptions import MCPError
 
-    server = MCPServer(name="probe")
+    server = MCPServer(name="failing-tools")
 
     @server.tool()
     def fails(note: str) -> str:

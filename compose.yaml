@@ -133,6 +133,7 @@ services:
   web-agent-down:
     profiles: [e2e]
     image: casewarden-web:local
+    pull_policy: never  # built by the web service above; there is nothing to pull
     environment:
       CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
       CW_WEB_SESSION_SECRET: ${CW_WEB_SESSION_SECRET:?set it in .env}
@@ -155,6 +156,7 @@ services:
   otlp-sink:
     profiles: [e2e]
     image: casewarden-agent:local
+    pull_policy: never  # built by the api service; there is nothing to pull
     command: ["python", "/sink/otlp_sink.py", "--port", "4318"]
     volumes:
       - ./services/agent/tests/otlp_sink.py:/sink/otlp_sink.py:ro
