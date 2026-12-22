@@ -8,6 +8,8 @@ from pathlib import Path
 
 from psycopg.conninfo import make_conninfo
 
+from .tokens import VerifyKeys
+
 # The repo root holds db/migrations and .env. From a source checkout it is found from this file; in a container
 # or an installed wheel, set CW_REPO.
 REPO = Path(os.environ.get("CW_REPO") or Path(__file__).resolve().parents[4])
@@ -35,6 +37,15 @@ _load_dotenv()
 # starts that could end later. The web app waits this long plus a margin (apps/web/lib/agent.ts), read from the same
 # CW_STEP_BUDGET_SECONDS; tests/test_guards.py keeps the two defaults equal.
 STEP_BUDGET_SECONDS = 300
+
+
+def _setting_or_file(name: str) -> str:
+    """A setting from the environment, or from the file named by `<name>_FILE` (a mounted secret)."""
+    if os.environ.get(name):
+        return os.environ[name]
+    if os.environ.get(f"{name}_FILE"):
+        return Path(os.environ[f"{name}_FILE"]).read_text()
+    raise SystemExit(f"{name} is not set; run `casewarden-agent-keys` (see .env.example)")
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -77,11 +88,16 @@ class Settings:
         )
 
     @property
-    def token_secret(self) -> str:
-        secret = _env("CW_TOKEN_SECRET")
-        if len(secret) < 32:
-            raise SystemExit("CW_TOKEN_SECRET must be at least 32 characters")
-        return secret
+    def agent_verify_keys(self) -> VerifyKeys:
+        """The public keys agent tokens are checked with (docs/adr/0013). A service that verifies must not hold the
+        signing key, so having one set is an error, not merely unused."""
+        for name in ("CW_AGENT_SIGNING_KEY", "CW_AGENT_SIGNING_KEY_FILE"):
+            if os.environ.get(name):
+                raise SystemExit(f"{name} is set: the agent service verifies tokens and must not hold the signing key")
+        try:
+            return VerifyKeys.parse(_setting_or_file("CW_AGENT_VERIFY_KEYS"))
+        except ValueError as e:
+            raise SystemExit(f"CW_AGENT_VERIFY_KEYS: {e}") from e
 
 
 def settings() -> Settings:

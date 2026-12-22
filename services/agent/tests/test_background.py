@@ -8,8 +8,9 @@ import time
 from datetime import date
 
 import pytest
+from agent_keys import VERIFY
 from fastapi.testclient import TestClient
-from test_api import SECRET, auth
+from test_api import auth
 
 from casewarden.api import create_app
 from casewarden.checkpoints import postgres_checkpointer
@@ -43,7 +44,7 @@ def client_with(db, workers=2, fault=None) -> TestClient:
         fault,
         step_workers=workers,
     )
-    client = TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, VERIFY))
     client.service = service  # type: ignore[attr-defined]  # for tests that reach into the worker pool
     return client
 

@@ -1,6 +1,7 @@
 import "server-only";
 import { context, propagation, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
-import { mintAgentToken } from "./tokens";
+import { readFileSync } from "node:fs";
+import { mintAgentToken, signingKey } from "./tokens";
 import { setting } from "./env";
 import { pathTemplate, SCOPE } from "./tracing";
 import type { Problem } from "./types";
@@ -57,6 +58,12 @@ export async function agent<T>(userId: string, path: string, init?: { method?: s
   );
 }
 
+/** The private signing key: CW_AGENT_SIGNING_KEY, or the file CW_AGENT_SIGNING_KEY_FILE names (a mounted secret). */
+function signingKeySetting(): string {
+  const file = process.env.CW_AGENT_SIGNING_KEY_FILE;
+  return file ? readFileSync(file, "utf8") : setting("CW_AGENT_SIGNING_KEY");
+}
+
 async function call<T>(
   userId: string,
   path: string,
@@ -64,7 +71,7 @@ async function call<T>(
   payload: unknown,
   answered: (status: number) => void,
 ): Promise<T> {
-  const token = await mintAgentToken(userId, setting("CW_TOKEN_SECRET"));
+  const token = await mintAgentToken(userId, await signingKey(signingKeySetting()));
   const headers: Record<string, string> = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   propagation.inject(context.active(), headers); // traceparent and tracestate, when tracing is on
   let res: Response;

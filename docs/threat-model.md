@@ -53,7 +53,7 @@ The rules the design exists to keep. Code comments, migrations and tests cite th
 | The model invents a citation or a promise | Context refs exist only per call; quotes must occur in the cited chunk; letters are a fixed template around verified policy quotes | `test_models.py`, `test_a_letter_quoting_text_in_no_source_is_never_drafted` |
 | Injected text in a complaint or document steers the model | Untrusted text is passed as JSON values; routing never depends on model output; quotes must be found in the chunk they cite; a letter is a fixed template that labels call notes as call notes; a letter's context is its own case's cleared documents; skipping approval or reading another case is blocked by code, not by the prompt | `tests/test_injection.py`, measured below; `test_hostile_text_stays_inside_its_json_string`, compiler tests |
 | A wrong incident date selects the wrong policy | The officer confirms the facts with the complaint itself on screen beside the model's proposal; retrieval uses the confirmed date; facts are attributed, audited and bound to the letter by version | `test_policy_version_follows_the_confirmed_date`, `test_facts.py`, the e2e complaint flow |
-| A client claims to be someone else | Identity only from a 60-second signed token; no request field names a user or thread | `test_bad_tokens_are_refused`, `test_there_is_no_way_to_pass_a_thread_id_or_user`, MCP tests |
+| A client claims to be someone else | Identity only from a 60-second Ed25519-signed token, verified with public keys by a service that cannot sign (ADR-0013); HS256 and unsigned tokens refused; no request field names a user or thread | `test_bad_tokens_are_refused`, `test_there_is_no_way_to_pass_a_thread_id_or_user`, MCP tests |
 | Text leaves the service unrecorded | A `read` audit row per document returned, with channel; guard tests force every new route and tool to be classified | `test_every_route_is_classified`, `test_every_tool_is_classified` |
 | The app forges an audit event: a system event (a letter held, failed or sent late) or a row in another user's name | The app role may insert only `read` rows with itself as actor; facts changes and dispatcher events are written by definer triggers and functions | `test_the_app_writes_only_its_own_reads_to_the_audit` |
 | One user, by mistake or by script, takes the model for everyone | Per-user limit on every model-calling action (API and MCP), counted in the database for the token's user and checked before anything else; `429` with `Retry-After`; a handoff is never limited (ADR-0010) | `tests/test_rate_limits.py`, `test_mcp_tools_share_the_users_rate_limit` |
@@ -149,10 +149,10 @@ show here.
 - **The evaluation's baselines read as the database admin**, bypassing RLS on purpose so that the unfiltered and
   post-filter systems can be measured. That connection exists only in `evals.py`, `migrate.py` and `seed.py`;
   `tests/test_guards.py` fails if any other module uses it, or if service code imports the eval module.
-- **The token key is shared.** Tokens are HS256, so the web front end, which mints them, holds the same secret the
-  agent service verifies with. Compromising the front end means impersonating any user. Asymmetric signing (EdDSA
-  or RS256) would let the agent service verify without being able to mint; with HS256, the plan is to rotate the
-  secret on any suspected exposure, which invalidates every token within 60 seconds.
+- **The web server can mint a token for any user.** Agent tokens are Ed25519-signed and only the web server holds
+  the private key ([ADR-0013](adr/0013-signed-agent-tokens.md)), so a compromised API or MCP server cannot mint one.
+  A compromised web server still can, for any user, until the key is rotated: it is the component that vouches
+  for who is logged in. Rotating its key on a suspected exposure invalidates every token within 60 seconds.
 - **The local stack's session cookie is not Secure.** It serves plain http on loopback, so it sets
   `CW_INSECURE_COOKIE=1`. Any production build without that flag marks the cookie Secure whatever the request
   headers say, and an https request is always Secure, so a proxy that drops `x-forwarded-proto` cannot silently
@@ -161,9 +161,9 @@ show here.
   copy of it; a deployment would keep a server-side session list or shorten the lifetime. The demo login, which
   lets anyone pick a synthetic user, is refused in production builds.
 - **Container secrets are split, not vaulted.** In the compose stack only the one-shot setup container gets the
-  database admin and owner passwords; the API and MCP get only the app and checkpointer passwords and the token
-  secret; the web front end gets no database password (`scripts/check-compose-secrets.sh`, run in CI). They are
-  plain environment variables, not a secrets manager.
+  database admin and owner passwords; the API and MCP get only the app and checkpointer passwords and the public
+  token keys; only the web front end gets the token signing key, and no database password
+  (`scripts/check-compose-secrets.sh`, run in CI). They are plain environment variables, not a secrets manager.
 - **Flooding without a valid token, and denial of service in general.** Each user's model-calling actions are limited
   per window, across the API and the MCP server (ADR-0010), but requests without a valid token are only refused, not
   limited, and cheap routes (reading runs and cases) are not limited at all. `/health` and `/ready` need no token;

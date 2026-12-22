@@ -8,8 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
+from agent_keys import VERIFY
 from fastapi.testclient import TestClient
-from test_api import SECRET, auth
+from test_api import auth
 
 from casewarden.api import create_app
 from casewarden.checkpoints import postgres_checkpointer
@@ -53,7 +54,7 @@ def test_concurrent_calls_at_the_limit_let_exactly_the_limit_through(db, fresh, 
 
 def test_a_limited_action_answers_429_and_writes_nothing_but_the_count(db, fresh, users, maria, admin):
     service = service_with(db, calls=1, workers=1)
-    client = TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, VERIFY))
     service.take_call(users["sam"])  # the window's one call
     r = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"]))
     assert r.status_code == 429 and r.json() == {"detail": "rate_limited"}
@@ -114,6 +115,6 @@ LIMITED_ROUTES = [
 @pytest.mark.parametrize("calls", [None, 30], ids=["no limit", "limit"])
 @pytest.mark.parametrize("path, body", LIMITED_ROUTES, ids=[p for p, _ in LIMITED_ROUTES])
 def test_a_token_for_an_unknown_user_is_refused_on_every_limited_route(db, fresh, path, body, calls):
-    client = TestClient(create_app(service_with(db, calls), SECRET))
+    client = TestClient(create_app(service_with(db, calls), VERIFY))
     r = client.post(path, json=body, headers=auth(UNKNOWN))
     assert r.status_code == 401 and r.json() == {"detail": "unknown_user"}

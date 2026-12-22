@@ -11,7 +11,6 @@ import argparse
 from datetime import date
 from typing import Any
 
-from fastapi import HTTPException
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
@@ -21,18 +20,20 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import retrieval, telemetry
-from .api import AUDIENCE, verify_token
 from .service import Service
+from .tokens import AUDIENCE, TokenError, VerifyKeys, verify
 
 
 class JwtVerifier:
-    def __init__(self, secret: str):
-        self.secret = secret
+    """Agent tokens, checked with public keys only, as on the API (docs/adr/0013)."""
+
+    def __init__(self, keys: VerifyKeys):
+        self.keys = keys
 
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
-            subject = verify_token(token, self.secret)
-        except HTTPException:
+            subject = verify(token, self.keys)
+        except TokenError:
             return None
         return AccessToken(
             token=token, client_id="casewarden", scopes=["casewarden"], subject=subject, resource=AUDIENCE
@@ -56,11 +57,11 @@ def caller() -> str:
 TOOLS = ("search_policies", "ask_policy_question")  # tests/test_mcp.py checks this is every registered tool
 
 
-def build(service: Service, secret: str, url: str = "http://127.0.0.1:8200") -> MCPServer:
+def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.1:8200") -> MCPServer:
     server: MCPServer = MCPServer(
         name="casewarden",
         instructions="Policy search and questions, limited to what the authenticated user may read.",
-        token_verifier=JwtVerifier(secret),
+        token_verifier=JwtVerifier(verify_keys),
         auth=AuthSettings(
             issuer_url=AnyHttpUrl(url), resource_server_url=AnyHttpUrl(url), required_scopes=["casewarden"]
         ),
@@ -128,7 +129,7 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     telemetry.setup("casewarden-mcp")
     url = f"http://127.0.0.1:{args.port}"
-    app = build(build_service(), settings().token_secret, url).streamable_http_app(host=args.host)
+    app = build(build_service(), settings().agent_verify_keys, url).streamable_http_app(host=args.host)
     uvicorn.run(app, host=args.host, port=args.port)
 
 

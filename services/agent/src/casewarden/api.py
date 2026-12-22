@@ -10,13 +10,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-import jwt
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -24,7 +22,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
 from . import api_models as out
-from . import openapi_ts, retrieval, telemetry
+from . import openapi_ts, retrieval, telemetry, tokens
 from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
 from .db import Database
@@ -45,7 +43,6 @@ from .service import (
     WrongState,
 )
 
-AUDIENCE = "agent"
 # Routes whose responses carry document-derived text; each must write 'read' audit rows. A route added to the app
 # fails tests/test_api.py::test_every_route_is_classified until it is listed here or in NO_CONTENT_ROUTES.
 CONTENT_ROUTES = {("POST", "/questions"), ("GET", "/runs/{run_id}/draft"), ("GET", "/cases/{case_id}")}
@@ -62,29 +59,6 @@ NO_CONTENT_ROUTES = {
     ("POST", "/runs/{run_id}/retry"),
     ("POST", "/runs/{run_id}/handoff"),
 }
-MAX_TTL = 60
-
-
-def mint_token(user_id: str, secret: str, ttl: int = MAX_TTL, now: float | None = None) -> str:
-    now = time.time() if now is None else now
-    return jwt.encode({"sub": str(user_id), "aud": AUDIENCE, "iat": int(now), "exp": int(now) + ttl}, secret, "HS256")
-
-
-def verify_token(token: str, secret: str) -> str:
-    try:
-        claims = jwt.decode(
-            token, secret, algorithms=["HS256"], audience=AUDIENCE, options={"require": ["sub", "exp", "iat", "aud"]}
-        )
-    except jwt.PyJWTError as e:
-        raise HTTPException(401, "invalid_token") from e
-    if claims["exp"] - claims["iat"] > MAX_TTL:
-        raise HTTPException(401, "token_lifetime_too_long")
-    try:
-        return str(UUID(claims["sub"]))
-    except ValueError as e:
-        raise HTTPException(401, "invalid_subject") from e
-
-
 # ---- request and response bodies ------------------------------------------------------------------------------
 
 
@@ -147,13 +121,17 @@ _bearer = HTTPBearer(auto_error=False)
 def current_user(request: Request, creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)]) -> str:
     if creds is None:
         raise HTTPException(401, "missing_token")
-    return verify_token(creds.credentials, request.app.state.token_secret)
+    try:
+        return tokens.verify(creds.credentials, request.app.state.verify_keys)
+    except tokens.TokenError as e:
+        raise HTTPException(401, e.code) from e
 
 
 User = Annotated[str, Depends(current_user)]
 
 
-def create_app(service: Service, secret: str) -> FastAPI:
+def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
+    """The API. It verifies agent tokens with public keys only (docs/adr/0013): it cannot mint one."""
     errors: dict[int | str, dict[str, Any]] = {code: {"model": out.Problem} for code in (401, 403, 404, 409, 429, 503)}
     # FastAPI's own telemetry stays off: it would record raw paths and queries, read baggage and record exception
     # messages. The request span is telemetry.http_middleware's, with the route template and the caller's trace.
@@ -163,7 +141,7 @@ def create_app(service: Service, secret: str) -> FastAPI:
         responses=errors,
         telemetry={"tracing": False, "metrics": False, "logs": False, "operation_spans": False},
     )
-    app.state.token_secret = secret
+    app.state.verify_keys = verify_keys
     app.middleware("http")(telemetry.http_middleware())
 
     @app.exception_handler(NotFound)
@@ -344,7 +322,8 @@ API_TYPES = REPO / "apps" / "web" / "lib" / "api"
 def generated_api_files() -> dict[Path, str]:
     """The API's OpenAPI schema and the web app's TypeScript types generated from it, as committed. Built in-process
     from the routes and their models, with no service, database or server behind them."""
-    schema = create_app(cast(Service, None), "schema-only").openapi()
+    unused = tokens.VerifyKeys.from_jwks({"keys": [tokens.SigningKey.generate().public_jwk()]})  # schema only
+    schema = create_app(cast(Service, None), unused).openapi()
     return {
         API_TYPES / "openapi.json": json.dumps(schema, indent=2, sort_keys=True) + "\n",
         API_TYPES / "schema.ts": openapi_ts.typescript(schema),
@@ -395,7 +374,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--host", default="127.0.0.1")
     args = ap.parse_args(argv)
     telemetry.setup("casewarden-api")
-    uvicorn.run(create_app(build_service(), settings().token_secret), host=args.host, port=args.port)
+    uvicorn.run(create_app(build_service(), settings().agent_verify_keys), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":
