@@ -15,6 +15,39 @@ every change and weekly, and keeps an SBOM of each image as a build artifact. A 
 the build; one with no fix yet is reported. Findings set aside for now are listed, each with a reason and an expiry
 date, in `.trivyignore.yaml` and `security/dependency-ignores.yaml`.
 
+## Known advisories without a fix
+
+The weekly scan reports these; each has a decision here and a date by which it is looked at again.
+
+### orjson 3.13.0 (decided 2026-12-22, review by 2027-03-22)
+
+| Advisory | Aliases | Severity | Affected function |
+|---|---|---|---|
+| PYSEC-2026-4406 | CVE-2026-120506, GHSA-x24x-6cph-g679 | Critical | `orjson.dumps` (nested arrays: out-of-bounds write) |
+| PYSEC-2026-4404 | CVE-2026-111186, GHSA-gxwc-9pfr-x84p | High | `orjson.dumps` (lists of strings then numbers) |
+| PYSEC-2026-4403 | CVE-2026-111182, GHSA-8w9h-qcf8-jg86 | High | `orjson.loads` (object-key cache collision) |
+| PYSEC-2026-4405 | CVE-2026-111189, GHSA-xx49-6mph-j9xm | — | `orjson.loads` on a `memoryview` |
+
+No release fixes them: 3.13.0 is the latest, and no earlier release avoids them all. orjson cannot be removed: the
+LangGraph Postgres checkpointer, LangSmith (through LangChain) and the LangGraph SDK require it.
+
+**Assessment: not reachable from casewarden, so kept, not ignored.** casewarden calls neither function, and
+neither do the code paths it uses:
+
+- Requests are parsed by FastAPI with the standard library and Pydantic; responses are not `ORJSONResponse`.
+- Checkpoints are serialised by LangGraph's `JsonPlusSerializer`, which uses ormsgpack, not orjson. psycopg's JSON
+  handling uses the standard library.
+- The MCP server is served through the same service, without orjson.
+- LangSmith uses orjson only to send traces. Tracing is off: nothing configures it, and the agent image sets
+  `LANGSMITH_TRACING=false`. The LangGraph SDK (a client for a hosted LangGraph server) and the LangGraph Postgres
+  store are not used.
+
+`test_no_request_reaches_orjson` (`services/agent/tests/test_api.py`) pins this. It makes every orjson entry point
+raise, including names other modules bound from it, and drives a complaint run from start to approval and a policy
+question through the API. Turning tracing on, adopting the LangGraph store or SDK, or using `ORJSONResponse` would
+make the advisories reachable: do none of these until orjson is fixed. When a fixed release exists, Dependabot's
+weekly update takes it, and this section goes.
+
 ## Reporting a vulnerability
 
 Please report privately through GitHub: **Security → Report a vulnerability** on this repository. Do not open a

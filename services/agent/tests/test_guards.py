@@ -79,19 +79,65 @@ def test_the_web_waits_longer_than_a_step_may_run():
     assert settings().step_budget > 0
 
 
-def test_every_security_ignore_has_a_reason_and_an_expiry():
-    """A finding is set aside only with a stated reason and a date when it is looked at again, never in bulk."""
+MAX_IGNORE_DAYS = 92  # CONTRIBUTING: an ignore expires at most three months ahead, so it is looked at again
+
+
+def ignore_problems(entries, fields, expiry, today):
+    """What is wrong with a list of ignore entries: a missing field, an unreadable date, or an expiry that has
+    passed or lies more than three months ahead."""
+    import datetime
+
+    problems = []
+    for entry in entries or []:
+        missing = [f for f in (*fields, expiry) if not str(entry.get(f, "")).strip()]
+        if missing:
+            problems.append(f"{entry.get('id', '?')}: no {', '.join(missing)}")
+            continue
+        try:
+            ends = datetime.date.fromisoformat(str(entry[expiry]))
+        except ValueError:
+            problems.append(f"{entry['id']}: {expiry} is not a date")
+            continue
+        if not today <= ends <= today + datetime.timedelta(days=MAX_IGNORE_DAYS):
+            problems.append(f"{entry['id']}: {expiry} {ends} is not within three months from {today}")
+    return problems
+
+
+def test_every_security_ignore_has_a_reason_and_an_expiry_within_three_months():
+    """A finding is set aside only with a stated reason and a date, at most three months ahead, when it is looked
+    at again; never in bulk."""
     import datetime
 
     import yaml
 
     from casewarden.config import REPO
 
+    today = datetime.date.today()
     image = yaml.safe_load((REPO / ".trivyignore.yaml").read_text()) or {}
-    for entry in image.get("vulnerabilities") or []:
-        assert entry.get("id") and str(entry.get("statement", "")).strip(), entry
-        datetime.date.fromisoformat(str(entry["expired_at"]))
     deps = yaml.safe_load((REPO / "security" / "dependency-ignores.yaml").read_text()) or {}
-    for entry in deps.get("ignores") or []:
-        assert all(str(entry.get(f, "")).strip() for f in ("id", "package", "reason")), entry
-        datetime.date.fromisoformat(str(entry["expires"]))
+    assert ignore_problems(image.get("vulnerabilities"), ("id", "statement"), "expired_at", today) == []
+    assert ignore_problems(deps.get("ignores"), ("id", "package", "reason"), "expires", today) == []
+
+
+def test_an_ignore_without_a_reason_or_with_a_far_or_past_expiry_is_refused():
+    import datetime
+
+    today = datetime.date(2027, 1, 10)
+    fields = ("id", "package", "reason")
+
+    def entry(**kw):
+        return {"id": "GHSA-0000", "package": "example", "reason": "not reachable", "expires": "2027-03-01", **kw}
+
+    assert ignore_problems([entry()], fields, "expires", today) == []
+    for bad in (entry(reason=" "), entry(expires="2027-01-09"), entry(expires="2027-06-01"), entry(expires="soon")):
+        assert len(ignore_problems([bad], fields, "expires", today)) == 1, bad
+
+
+def test_ci_tests_against_the_same_database_image_as_the_stack():
+    """Dependabot updates compose and the workflow separately; the unit tests must not drift to another pgvector."""
+    from casewarden.config import REPO
+
+    ref = r"pgvector/pgvector:\S+@sha256:[0-9a-f]{64}"
+    ci = set(re.findall(ref, (REPO / ".github" / "workflows" / "ci.yml").read_text()))
+    stack = set(re.findall(ref, (REPO / "compose.yaml").read_text()))
+    assert len(stack) == 1 and ci == stack, (ci, stack)
