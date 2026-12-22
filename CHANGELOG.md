@@ -19,6 +19,11 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Known advisories without a fix:** orjson's unfixed advisories are assessed in SECURITY.md as unreachable from
+  casewarden, with a test that fails if any request reaches orjson; LangSmith tracing is off in the image. The
+  agent image no longer carries uv's download cache (smaller, and each finding is reported once). CI's unit tests
+  use the same pgvector image as the stack, checked by a test. Ignore entries match an advisory by any alias, and
+  their expiry may be at most three months ahead, also checked.
 - **Supply chain in CI:** both images get an SBOM (SPDX, kept as an artifact) and a Trivy scan that fails on fixable
   high or critical findings; the locked Python and npm dependencies are audited (`make audit`); CI also runs weekly.
   Findings set aside need a reason and an expiry date. The images upgrade Debian packages at build time and leave

@@ -125,6 +125,9 @@ show here.
 
 ## Not protected
 
+- **A library with unfixed advisories is shipped.** orjson 3.13.0 has a critical and three other advisories with no
+  fixed release. casewarden's code paths never call it, a test pins that, and LangSmith tracing (which would) is
+  off. The decision and its review date are in [SECURITY.md](../SECURITY.md#known-advisories-without-a-fix).
 - **A compromised agent service** can set any user id; the database trusts the service to state who is asking.
   Moving the token check into the database (or a sidecar) would close this and is not done.
 - **Text already sent to a model** cannot be recalled after a revocation. With a hosted model, it has left the

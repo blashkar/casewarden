@@ -511,3 +511,30 @@ def test_a_run_is_not_handed_over_while_a_step_is_running(db, fresh, users):
     run_id = service.start_complaint(users["sam"], maria["id"]).run_id
     view = service.confirm_facts(users["sam"], run_id, "transfer_scam", date(2026, 9, 12))
     assert seen and (view.status, view.waiting_for) == ("waiting", "approve")
+
+
+@pytest.fixture()
+def without_orjson(monkeypatch):
+    """Every way of reaching orjson's encoder or decoder raises: its module and any name bound from it elsewhere.
+
+    orjson is in the image only as a dependency of libraries (LangSmith, the LangGraph SDK and store) whose orjson
+    code paths casewarden does not use; SECURITY.md records why its unfixed advisories therefore do not apply."""
+    import sys
+
+    import orjson
+
+    def refused(*_a, **_k):
+        raise AssertionError("orjson was called")
+
+    originals = {orjson.dumps, orjson.loads}
+    for module in list(sys.modules.values()):
+        for name in ("dumps", "loads"):
+            if getattr(module, name, None) in originals:
+                monkeypatch.setattr(module, name, refused)
+
+
+def test_no_request_reaches_orjson(without_orjson, client, users, admin, seeded):
+    test_the_complaint_flow_over_http(client, users, admin)
+    q = seeded["questions"][0]
+    r = client.post("/questions", json={"question": q["question"], "as_of": q["as_of"]}, headers=auth(users["sam"]))
+    assert r.status_code == 200
