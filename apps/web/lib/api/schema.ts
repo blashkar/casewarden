@@ -109,6 +109,10 @@ export type QuestionView = {
   answer: Answer | null;
 };
 
+export type Ready = {
+  status: "ready";
+};
+
 export type RunStatusView = {
   run_id: string;
   status: "running" | "waiting" | "stopped" | "needs_human" | "done" | "failed";

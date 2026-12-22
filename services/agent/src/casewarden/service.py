@@ -31,6 +31,7 @@ from .embed import Embedder
 from .graphs.compiler import compile_workflow, load
 from .graphs.nodes import Ctx, NodeError
 from .models import Model
+from .readiness import Readiness
 
 WORKFLOWS = ("policy_qa", "policy_qa_agent", "complaint")
 RunStatus = Literal["running", "waiting", "stopped", "needs_human", "done", "failed"]
@@ -191,6 +192,7 @@ class Service:
         retrying) run in the background on at most that many threads, and the action returns as soon as its own
         writes are committed. Without, they run in the caller's thread, as in tests."""
         self.db, self.model, self.embedder, self.fault = db, model, embedder, fault
+        self.readiness = Readiness(db, checkpointer, embedder.name)
         self.step_budget = step_budget
         self.rate_limit = rate_limit
         self._pool = ThreadPoolExecutor(step_workers, thread_name_prefix="casewarden-step") if step_workers else None
