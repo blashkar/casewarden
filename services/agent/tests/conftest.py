@@ -22,19 +22,34 @@ WORLD_PATH = REPO / "corpus" / "out" / "world.json"
 
 
 @pytest.fixture(scope="session")
-def spans():
-    """One in-memory exporter for the whole session; the global tracer provider can be set only once."""
+def _exporters():
+    """One provider for the whole session (the global tracer provider can be set only once), exporting as the
+    services do, through ContentFreeExporter, and also raw, for controls that show what the wrapper removes."""
     from opentelemetry import trace
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from casewarden import telemetry
 
-    exporter = InMemorySpanExporter()
+    exported, raw = InMemorySpanExporter(), InMemorySpanExporter()
+    telemetry.use_w3c_propagation()
     provider = telemetry.provider("casewarden-test")  # the services' own sampling
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    provider.add_span_processor(SimpleSpanProcessor(telemetry.ContentFreeExporter(exported)))
+    provider.add_span_processor(SimpleSpanProcessor(raw))
     trace.set_tracer_provider(provider)
-    return exporter
+    return exported, raw
+
+
+@pytest.fixture(scope="session")
+def spans(_exporters):
+    """Spans as they leave a service."""
+    return _exporters[0]
+
+
+@pytest.fixture(scope="session")
+def raw_spans(_exporters):
+    """Spans as created, before the export wrapper: for positive controls only."""
+    return _exporters[1]
 
 
 # CI runs Hypothesis derandomised and prints a reproduction blob on failure, so a CI failure replays locally.

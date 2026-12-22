@@ -19,6 +19,9 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Library spans leave content-free:** on the agent service, spans from the MCP SDK and any other library are
+  exported with an allowlist of attributes, known values only where a client chooses them, and no exception
+  events or status messages; the process-wide propagator is W3C trace context only, so no library reads baggage.
 - **One trace per action:** the web server sends W3C trace context to the agent service, so one trace holds the
   server action, the API request, the step it starts in the background and its nodes and model calls. Incoming
   headers are untrusted (W3C only, no baggage, malformed ignored, sampling unaffected); FastAPI's own telemetry is

@@ -16,7 +16,7 @@ from casewarden.api import mint_token
 from casewarden.checkpoints import postgres_checkpointer
 from casewarden.config import settings
 from casewarden.embed import HashEmbedder
-from casewarden.mcp_server import JwtVerifier, build
+from casewarden.mcp_server import TOOLS, JwtVerifier, build
 from casewarden.models import FakeModel
 from casewarden.service import Service
 
@@ -116,7 +116,8 @@ def test_an_absurd_date_is_refused(server, users, as_of):
 
 def test_every_tool_is_classified(server):
     """Guard: every MCP tool returns document text, so each must audit; a new tool fails here until reviewed."""
-    assert {t.name for t in asyncio.run(server.list_tools())} == {"search_policies", "ask_policy_question"}
+    registered = {t.name for t in asyncio.run(server.list_tools())}
+    assert registered == {"search_policies", "ask_policy_question"} == set(TOOLS)
 
 
 def test_mcp_tools_share_the_users_rate_limit(db, fresh, users):

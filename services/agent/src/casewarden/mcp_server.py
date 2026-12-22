@@ -20,7 +20,7 @@ from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from . import retrieval
+from . import retrieval, telemetry
 from .api import AUDIENCE, verify_token
 from .service import Service
 
@@ -51,6 +51,9 @@ def caller() -> str:
     if token is None or not token.subject:
         raise PermissionError("unauthenticated")
     return token.subject
+
+
+TOOLS = ("search_policies", "ask_policy_question")  # tests/test_mcp.py checks this is every registered tool
 
 
 def build(service: Service, secret: str, url: str = "http://127.0.0.1:8200") -> MCPServer:
@@ -108,6 +111,8 @@ def build(service: Service, secret: str, url: str = "http://127.0.0.1:8200") -> 
             "summary_verified": False,
         }
 
+    # The MCP SDK names its spans after the tool a client asked for; only these names leave the process.
+    telemetry.KNOWN_TOOLS.update(TOOLS)
     return server
 
 
@@ -121,8 +126,6 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=8200)
     ap.add_argument("--host", default="127.0.0.1")
     args = ap.parse_args(argv)
-    from . import telemetry
-
     telemetry.setup("casewarden-mcp")
     url = f"http://127.0.0.1:{args.port}"
     app = build(build_service(), settings().token_secret, url).streamable_http_app(host=args.host)
