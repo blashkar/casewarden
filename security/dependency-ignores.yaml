@@ -1,0 +1,9 @@
+# Dependency advisories the audit (scripts/audit_dependencies.py) does not fail on, for now. Every entry names the
+# advisory and package, says why it does not apply or cannot be fixed yet, and expires: an expired entry fails the
+# audit, so each one is looked at again. See CONTRIBUTING.md, "Security findings".
+#
+# - id: GHSA-xxxx-xxxx-xxxx
+#   package: example
+#   reason: why this finding does not apply, or what it waits for
+#   expires: 2027-03-31
+ignores: []

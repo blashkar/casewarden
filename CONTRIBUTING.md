@@ -26,6 +26,19 @@ After changing an API route or a response model (`services/agent/src/casewarden/
 `uv --directory services/agent run casewarden-openapi`: it rewrites the OpenAPI schema and the web app's types in
 `apps/web/lib/api`, and `make check` fails until both are current.
 
+## Security findings
+
+CI fails when an image scan or `make audit` finds a vulnerability with a fixed version. Fix it in this order:
+
+1. Update the dependency or the base image to the fixed version (Dependabot's weekly update may already do it).
+2. If the finding is in something the image does not need (a package manager, say), remove it from the image.
+3. Only if neither is possible yet, or the finding cannot apply here, add an entry with the advisory id, the reason
+   and an expiry date at most three months away: `.trivyignore.yaml` (`statement`, `expired_at`) for an image,
+   `security/dependency-ignores.yaml` (`package`, `reason`, `expires`) for a dependency. An expired entry fails the
+   build again, so it is looked at again.
+
+Findings with no fix yet are reported, not failed.
+
 Results in the README come from `casewarden-eval` runs; their reports and rows stay local (`evals/results` and
 `evals/runs` are not committed).
 Code, tests and documents describe the design as it is. Review issue ids and the story of how a change came

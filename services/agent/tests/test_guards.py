@@ -36,9 +36,9 @@ def test_ci_and_the_agent_image_use_the_same_uv():
     """CI tests with the uv the image builds with; the image's tag is updated by Dependabot, CI's pin by hand."""
     from casewarden.config import REPO
 
-    ci = re.search(r'version: "(\d+\.\d+\.\d+)"', (REPO / ".github" / "workflows" / "ci.yml").read_text())
+    ci = set(re.findall(r'version: "(\d+\.\d+\.\d+)"', (REPO / ".github" / "workflows" / "ci.yml").read_text()))
     image = re.search(r"astral-sh/uv:(\d+\.\d+\.\d+)@", (REPO / "deploy" / "agent.Dockerfile").read_text())
-    assert ci and image and ci.group(1) == image.group(1)
+    assert image and ci == {image.group(1)}
 
 
 def test_the_release_version_is_the_same_everywhere():
@@ -77,3 +77,21 @@ def test_the_web_waits_longer_than_a_step_may_run():
     assert int(web_default.group(1)) == STEP_BUDGET_SECONDS and int(margin.group(1)) > 0
     assert 'setting("CW_STEP_BUDGET_SECONDS"' in agent_ts
     assert settings().step_budget > 0
+
+
+def test_every_security_ignore_has_a_reason_and_an_expiry():
+    """A finding is set aside only with a stated reason and a date when it is looked at again, never in bulk."""
+    import datetime
+
+    import yaml
+
+    from casewarden.config import REPO
+
+    image = yaml.safe_load((REPO / ".trivyignore.yaml").read_text()) or {}
+    for entry in image.get("vulnerabilities") or []:
+        assert entry.get("id") and str(entry.get("statement", "")).strip(), entry
+        datetime.date.fromisoformat(str(entry["expired_at"]))
+    deps = yaml.safe_load((REPO / "security" / "dependency-ignores.yaml").read_text()) or {}
+    for entry in deps.get("ignores") or []:
+        assert all(str(entry.get(f, "")).strip() for f in ("id", "package", "reason")), entry
+        datetime.date.fromisoformat(str(entry["expires"]))

@@ -9,6 +9,11 @@ COPY apps/web ./
 RUN pnpm build && pnpm prune --prod
 
 FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+# Security fixes Debian has published since the base image was built, and no npm or corepack: the app runs with
+# node alone, and a package manager (with what it bundles) is only something to patch. CI scans what is left.
+RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+              /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 WORKDIR /repo/apps/web
 COPY --from=build /repo/apps/web ./

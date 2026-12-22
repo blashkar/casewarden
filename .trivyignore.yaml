@@ -1,0 +1,9 @@
+# Image findings the CI scan does not fail on, for now, in Trivy's own format: every entry has a statement (why it
+# does not apply or cannot be fixed yet) and expired_at, after which it no longer applies and the scan fails again.
+# tests/test_guards.py checks both fields. See CONTRIBUTING.md, "Security findings".
+#
+# vulnerabilities:
+#   - id: CVE-2026-00000
+#     statement: why this finding does not apply, or what it waits for
+#     expired_at: 2027-03-31
+vulnerabilities: []

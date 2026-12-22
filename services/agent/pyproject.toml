@@ -33,6 +33,9 @@ casewarden-eval = "casewarden.evals:main"
 casewarden-injection = "casewarden.injection:main"
 
 [dependency-groups]
+audit = [
+    "pip-audit>=2.9",
+]
 dev = [
     "pytest>=9",
     "ruff>=0.15",
