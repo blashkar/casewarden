@@ -31,7 +31,7 @@ from opentelemetry.sdk.trace.export import (
     SpanProcessor,
 )
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON
-from opentelemetry.trace import SpanKind, Status, StatusCode
+from opentelemetry.trace import Link, SpanKind, Status, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 tracer = trace.get_tracer("casewarden")
@@ -104,6 +104,10 @@ def _known(key: str, value: Any) -> Any:
     return value if isinstance(value, str) and _CODE.fullmatch(value) else OTHER
 
 
+def _allowed(attributes: Mapping[str, Any] | None) -> dict[str, Any]:
+    return {k: _known(k, v) for k, v in (attributes or {}).items() if k in FOREIGN_ATTRIBUTES}
+
+
 def _own(span: ReadableSpan) -> bool:
     scope = span.instrumentation_scope.name if span.instrumentation_scope else ""
     return scope == "casewarden" or scope.startswith("casewarden.")
@@ -115,7 +119,7 @@ def content_free(span: ReadableSpan) -> ReadableSpan:
     from those values (an MCP span names its method and known tool, anything else its scope)."""
     if _own(span):
         return span
-    attributes = {k: _known(k, v) for k, v in (span.attributes or {}).items() if k in FOREIGN_ATTRIBUTES}
+    attributes = _allowed(span.attributes)
     if "mcp.method.name" in attributes:
         name = " ".join(str(attributes[k]) for k in ("mcp.method.name", "gen_ai.tool.name") if k in attributes)
     else:
@@ -127,7 +131,7 @@ def content_free(span: ReadableSpan) -> ReadableSpan:
         resource=span.resource,
         attributes=attributes,
         events=(),
-        links=span.links,
+        links=[Link(link.context, _allowed(link.attributes)) for link in span.links],
         kind=span.kind,
         status=Status(span.status.status_code),
         start_time=span.start_time,

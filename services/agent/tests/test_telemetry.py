@@ -291,3 +291,24 @@ def test_libraries_read_trace_context_without_baggage():
     assert propagate.get_global_textmap().fields == {"traceparent", "tracestate"}
     context = extract_trace_context({"traceparent": traceparent(), "baggage": f"note={CANARY}"})
     assert context is not None and baggage.get_all(context) == {}
+
+
+def test_a_librarys_span_links_keep_their_target_and_lose_their_text(spans, raw_spans):
+    from opentelemetry import trace
+    from opentelemetry.trace import Link
+
+    linked = trace.get_tracer("some.queue.library").start_span("produce")
+    linked.end()
+    spans.clear()
+    raw_spans.clear()
+    attributes = {"messaging.message.body": CANARY, "error.type": "TimeoutError"}
+    with trace.get_tracer("some.queue.library").start_as_current_span(
+        "consume", links=[Link(linked.get_span_context(), attributes)]
+    ):
+        pass
+
+    assert CANARY in str([dict(link.attributes) for s in raw_spans.get_finished_spans() for link in s.links])
+    (out,) = spans.get_finished_spans()
+    (link,) = out.links
+    assert link.context == linked.get_span_context()
+    assert dict(link.attributes) == {"error.type": "TimeoutError"}
