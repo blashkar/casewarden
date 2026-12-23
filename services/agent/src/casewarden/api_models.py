@@ -33,6 +33,14 @@ class Ready(BaseModel):
     status: Literal["ready"]
 
 
+class SessionStarted(BaseModel):
+    session_id: str
+
+
+class SessionsEnded(BaseModel):
+    ended: int
+
+
 class Me(BaseModel):
     id: str
     handle: str

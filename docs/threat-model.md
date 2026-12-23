@@ -157,9 +157,11 @@ show here.
   `CW_INSECURE_COOKIE=1`. Any production build without that flag marks the cookie Secure whatever the request
   headers say, and an https request is always Secure, so a proxy that drops `x-forwarded-proto` cannot silently
   downgrade it.
-- **Browser sessions are stateless** (a signed cookie, 8 hours). Logging out deletes the cookie but cannot revoke a
-  copy of it; a deployment would keep a server-side session list or shorten the lifetime. The demo login, which
-  lets anyone pick a synthetic user, is refused in production builds.
+- **Browser sessions end on the server, but a live one can be used by whoever holds its cookie.** Sessions are rows
+  on the server ([ADR-0014](adr/0014-server-side-sessions.md)): signing out, ending all sessions, 30 minutes idle or
+  8 hours since sign-in ends one at once, everywhere its cookie was copied, and only a hash of each id is stored.
+  Until then, a stolen cookie works like its owner's, as with any bearer cookie; nothing binds it to a device. The
+  demo login, which lets anyone pick a synthetic user, is refused in production builds.
 - **Container secrets are split, not vaulted.** In the compose stack only the one-shot setup container gets the
   database admin and owner passwords; the API and MCP get only the app and checkpointer passwords and the public
   token keys; only the web front end gets the token signing key, and no database password

@@ -3,7 +3,7 @@ import { demoUsers } from "@/lib/demo";
 import { currentUser } from "@/lib/session";
 import type { CaseRow, Me } from "@/lib/types";
 import { formatDate } from "@/lib/labels";
-import { login, logout } from "./actions";
+import { login, logout, logoutEverywhere } from "./actions";
 import { AskForm } from "./ask-form";
 
 export const dynamic = "force-dynamic";
@@ -39,9 +39,14 @@ export default async function Home() {
       <section>
         <h1>{me.name}</h1>
         <p className="muted">Groups: {me.groups.join(", ")}</p>
-        <form action={logout}>
-          <button className="secondary">Sign out</button>
-        </form>
+        <div className="actions">
+          <form action={logout}>
+            <button className="secondary">Sign out</button>
+          </form>
+          <form action={logoutEverywhere}>
+            <button className="secondary">End all my sessions</button>
+          </form>
+        </div>
       </section>
       <AskForm />
       <section>

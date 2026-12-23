@@ -135,6 +135,18 @@ export type RunView = {
   in_progress: boolean;
 };
 
+export type SessionRef = {
+  session_id: string;
+};
+
+export type SessionStarted = {
+  session_id: string;
+};
+
+export type SessionsEnded = {
+  ended: number;
+};
+
 export type Source = {
   document_id: string;
   title: string;

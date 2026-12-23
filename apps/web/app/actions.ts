@@ -7,8 +7,8 @@ import { cookieSecure } from "@/lib/cookies";
 import { demoUsers } from "@/lib/demo";
 import { runPath, uuidOrThrow } from "@/lib/ids";
 import { setting } from "@/lib/env";
-import { currentUser, SESSION_COOKIE } from "@/lib/session";
-import { signSession } from "@/lib/tokens";
+import { currentSession, currentUser, SESSION_COOKIE } from "@/lib/session";
+import { readSession, signSession } from "@/lib/tokens";
 import type { Answer, QuestionView, RunView } from "@/lib/types";
 
 async function requireUser(): Promise<string> {
@@ -17,11 +17,15 @@ async function requireUser(): Promise<string> {
   return user;
 }
 
+/** Signs in: the agent service issues a new session id for this user (never one from the browser, so a session
+ * cannot be fixed in advance), and the cookie refers to it. Any earlier session in this browser is ended first. */
 export async function login(form: FormData): Promise<void> {
   const id = String(form.get("user") ?? "");
   if (!demoUsers().some((u) => u.id === id)) redirect("/");
+  await endThisSession();
+  const { session_id } = await agent<{ session_id: string }>(id, "/sessions", { method: "POST" });
   const jar = await cookies();
-  jar.set(SESSION_COOKIE, await signSession(id, setting("CW_WEB_SESSION_SECRET")), {
+  jar.set(SESSION_COOKIE, await signSession({ userId: id, sessionId: session_id }, setting("CW_WEB_SESSION_SECRET")), {
     httpOnly: true,
     sameSite: "strict",
     secure: await secureCookie(),
@@ -40,7 +44,23 @@ async function secureCookie(): Promise<boolean> {
   });
 }
 
+/** Ends this browser's session on the server, so a copy of the cookie stops working at once, then drops the cookie. */
+async function endThisSession(): Promise<void> {
+  const jar = await cookies();
+  const ref = await readSession(jar.get(SESSION_COOKIE)?.value, setting("CW_WEB_SESSION_SECRET"));
+  if (ref) await agent(ref.userId, "/sessions/end", { method: "POST", body: { session_id: ref.sessionId } });
+  jar.delete(SESSION_COOKIE);
+}
+
 export async function logout(): Promise<void> {
+  await endThisSession();
+  redirect("/");
+}
+
+/** Ends every session of the signed-in user, in every browser. */
+export async function logoutEverywhere(): Promise<void> {
+  const session = await currentSession();
+  if (session) await agent(session.userId, "/sessions/end-all", { method: "POST" });
   (await cookies()).delete(SESSION_COOKIE);
   redirect("/");
 }

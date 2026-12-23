@@ -74,6 +74,9 @@ class Settings:
     rate_limit: int = field(default_factory=lambda: int(_env("CW_RATE_LIMIT", "30")))
     rate_window_seconds: int = field(default_factory=lambda: int(_env("CW_RATE_WINDOW_SECONDS", "60")))
     step_budget: float = field(default_factory=lambda: float(_env("CW_STEP_BUDGET_SECONDS", str(STEP_BUDGET_SECONDS))))
+    # Browser sessions end after this long without use, and after the lifetime whatever their use (docs/adr/0014).
+    session_idle_minutes: int = field(default_factory=lambda: int(_env("CW_SESSION_IDLE_MINUTES", "30")))
+    session_hours: int = field(default_factory=lambda: int(_env("CW_SESSION_HOURS", "8")))
 
     def dsn(self, role: str) -> str:
         """Connection string for one of the database roles: postgres (admin), cw_app, cw_checkpoint, cw_dispatch."""
