@@ -19,6 +19,10 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Browser sessions are kept on the server:** the cookie refers to a session row the agent service keeps (a 256-bit
+  id from the CSPRNG, stored only as its hash). Signing out ends it everywhere its cookie was copied; "End all my
+  sessions" ends all of a user's; 30 minutes idle or 8 hours ends one on the server. A new id at every sign-in,
+  which first ends any session the browser held. The web server still holds no database password (ADR-0014).
 - **Agent tokens are Ed25519-signed:** the web server signs with a private key; the API and the MCP server verify
   with public keys only, accept EdDSA alone (HS256 and `none` refused), match the key id, and refuse to start
   holding a signing key. A verifier holds the current and, during a rotation, the previous key. `make up` makes a

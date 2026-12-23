@@ -17,7 +17,7 @@ from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 
@@ -39,6 +39,7 @@ from .service import (
     RunStopped,
     RunView,
     Service,
+    SessionPolicy,
     UnknownUser,
     WrongState,
 )
@@ -50,6 +51,10 @@ NO_CONTENT_ROUTES = {
     ("GET", "/health"),
     ("GET", "/ready"),
     ("GET", "/me"),
+    ("POST", "/sessions"),
+    ("POST", "/sessions/check"),
+    ("POST", "/sessions/end"),
+    ("POST", "/sessions/end-all"),
     ("GET", "/cases"),
     ("POST", "/complaints"),
     ("GET", "/runs/{run_id}"),
@@ -78,6 +83,12 @@ class Question(BaseModel):
         if not as_of_in_range(v):
             raise ValueError("as_of must be between 2000-01-01 and one year from today")
         return v
+
+
+class SessionRef(BaseModel):
+    """A session id, in the body so it never appears in a URL or an access log."""
+
+    session_id: str = Field(min_length=40, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class StartComplaint(BaseModel):
@@ -291,6 +302,27 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
     def handoff(run_id: UUID, uid: User) -> out.RunView:
         return view(service.hand_to_person(uid, str(run_id)))
 
+    # Browser sessions (docs/adr/0014), for the web server, which signs the token for the user signing in or using
+    # one. Each acts for the token's user only; a session id comes in the body, never in a URL.
+    @app.post("/sessions", status_code=201)
+    def start_session(uid: User) -> out.SessionStarted:
+        return out.SessionStarted(session_id=service.start_session(uid))
+
+    @app.post("/sessions/check", status_code=204, responses={401: {"model": out.Problem}})
+    def check_session(body: SessionRef, uid: User) -> Response:
+        if not service.touch_session(uid, body.session_id):
+            raise HTTPException(401, "session_ended")
+        return Response(status_code=204)
+
+    @app.post("/sessions/end", status_code=204)
+    def end_session(body: SessionRef, uid: User) -> Response:
+        service.end_session(uid, body.session_id)
+        return Response(status_code=204)
+
+    @app.post("/sessions/end-all")
+    def end_all_sessions(uid: User) -> out.SessionsEnded:
+        return out.SessionsEnded(ended=service.end_all_sessions(uid))
+
     return app
 
 
@@ -356,6 +388,7 @@ def build_service() -> Service:
             step_budget=s.step_budget,
             step_workers=s.step_workers,
             rate_limit=RateLimit(s.rate_limit, s.rate_window_seconds),
+            sessions=SessionPolicy(s.session_idle_minutes * 60, s.session_hours * 3600),
         )
     except BaseException:
         if checkpointer is not None:

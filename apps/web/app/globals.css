@@ -16,3 +16,9 @@ pre { white-space: pre-wrap; background: #f3f6fa; padding: .8rem; border-radius:
 .muted { color: var(--muted); } .bad { color: var(--bad); }
 table { width: 100%; border-collapse: collapse; } td, th { text-align: left; padding: .35rem; border-bottom: 1px solid var(--line); }
 .row { display: flex; gap: .5rem; } .row > * { flex: 1; }
+
+.actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}

@@ -43,28 +43,33 @@ export async function mintAgentToken(userId: string, signing: SigningKey, now = 
     .sign(signing.key);
 }
 
-/** The browser session: which demo user is logged in. Its own secret (HS256, held only by the web server), and a
- * different audience and algorithm from agent tokens, so a session cookie can never be replayed against the agent
- * service. */
-export async function signSession(userId: string, secret: string, now = Date.now()): Promise<string> {
+/** The browser session cookie: a signed reference to a session kept on the server (docs/adr/0014), naming the user
+ * and the session id the agent service issued at sign-in. The signature only stops tampering; whether the session
+ * is still live (not logged out, idle or too old) is the server's answer, asked on every request. Its own secret
+ * (HS256, held only by the web server), and a different audience and algorithm from agent tokens, so a session
+ * cookie can never be replayed against the agent service. */
+export type SessionRef = { userId: string; sessionId: string };
+
+export async function signSession(ref: SessionRef, secret: string, now = Date.now()): Promise<string> {
   const iat = Math.floor(now / 1000);
-  return new SignJWT({})
+  return new SignJWT({ sid: ref.sessionId })
     .setProtectedHeader({ alg: "HS256" })
-    .setSubject(userId)
+    .setSubject(ref.userId)
     .setAudience(SESSION_AUDIENCE)
     .setIssuedAt(iat)
     .setExpirationTime(iat + SESSION_TTL_SECONDS)
     .sign(sessionKey(secret));
 }
 
-export async function readSession(token: string | undefined, secret: string): Promise<string | null> {
+export async function readSession(token: string | undefined, secret: string): Promise<SessionRef | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, sessionKey(secret), {
       audience: SESSION_AUDIENCE,
       algorithms: ["HS256"],
     });
-    return typeof payload.sub === "string" ? payload.sub : null;
+    const { sub, sid } = payload;
+    return typeof sub === "string" && typeof sid === "string" ? { userId: sub, sessionId: sid } : null;
   } catch {
     return null;
   }

@@ -94,7 +94,7 @@ export async function sql<T extends pg.QueryResultRow = pg.QueryResultRow>(text:
 export async function expiredSession(userId: string): Promise<string> {
   const secret = new TextEncoder().encode(process.env.CW_WEB_SESSION_SECRET ?? "");
   const past = Math.floor(Date.now() / 1000) - 9 * 3600;
-  return new SignJWT({})
+  return new SignJWT({ sid: "A".repeat(43) })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(userId)
     .setAudience("casewarden-web")

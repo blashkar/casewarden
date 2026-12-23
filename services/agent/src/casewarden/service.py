@@ -8,7 +8,9 @@ caller. The user who resumes a run is the user its next segment acts as (I5).
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import logging
+import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -108,6 +110,20 @@ class RateLimit:
     window_seconds: int
 
 
+@dataclass(frozen=True)
+class SessionPolicy:
+    """How long a browser session lives on the server (docs/adr/0014): ended after `idle_seconds` without use, and
+    after `lifetime_seconds` whatever its use."""
+
+    idle_seconds: int = 30 * 60
+    lifetime_seconds: int = 8 * 60 * 60
+
+
+def session_hash(session_id: str) -> bytes:
+    """What is stored for a session id: its SHA-256. The id is 256 random bits, so the hash needs no salt."""
+    return hashlib.sha256(session_id.encode()).digest()
+
+
 class AtCapacity(Exception):
     """Every worker that runs steps in the background is busy. Raised before anything is written."""
 
@@ -187,6 +203,7 @@ class Service:
         step_budget: float = STEP_BUDGET_SECONDS,
         step_workers: int = 0,
         rate_limit: RateLimit | None = None,
+        sessions: SessionPolicy = SessionPolicy(),
     ):
         """With `step_workers`, the steps that follow an action (starting a complaint, confirming facts, deciding,
         retrying) run in the background on at most that many threads, and the action returns as soon as its own
@@ -195,6 +212,7 @@ class Service:
         self.readiness = Readiness(db, checkpointer, embedder.name)
         self.step_budget = step_budget
         self.rate_limit = rate_limit
+        self.sessions = sessions
         self._pool = ThreadPoolExecutor(step_workers, thread_name_prefix="casewarden-step") if step_workers else None
         self._slots = threading.BoundedSemaphore(step_workers) if step_workers else None
         self.graphs: dict[str, Any] = {
@@ -228,6 +246,37 @@ class Service:
         checkpoint, not the status column, says where the run is paused; a closed run accepts nothing."""
         if run["status"] in CLOSED or _waiting_for(self._snapshot(run)) != kind:
             raise WrongState(str(run["id"]))
+
+    # ---- browser sessions (docs/adr/0014) -----------------------------------------------------------------------
+
+    def start_session(self, user_id: str) -> str:
+        """A new session for `user_id` (the token's subject): a fresh 256-bit id from the operating system's CSPRNG,
+        of which only the hash is stored. Issued only here, at sign-in; a client never supplies one."""
+        session_id = secrets.token_urlsafe(32)
+        with self.db.as_user(user_id) as conn:
+            if conn.execute("SELECT 1 FROM app.whoami()").fetchone() is None:
+                raise UnknownUser(str(user_id))
+            conn.execute(
+                "SELECT app.start_web_session(%s, %s)", (session_hash(session_id), self.sessions.lifetime_seconds)
+            )
+        return session_id
+
+    def touch_session(self, user_id: str, session_id: str) -> bool:
+        """Whether `session_id` is a live session of `user_id`; using it resets its idle time."""
+        with self.db.as_user(user_id) as conn:
+            row = conn.execute(
+                "SELECT app.touch_web_session(%s, %s) AS live", (session_hash(session_id), self.sessions.idle_seconds)
+            ).fetchone()
+        return bool(row and row["live"])
+
+    def end_session(self, user_id: str, session_id: str) -> None:
+        with self.db.as_user(user_id) as conn:
+            conn.execute("SELECT app.end_web_session(%s)", (session_hash(session_id),))
+
+    def end_all_sessions(self, user_id: str) -> int:
+        with self.db.as_user(user_id) as conn:
+            row = conn.execute("SELECT app.end_all_web_sessions() AS ended").fetchone()
+        return int(row["ended"]) if row else 0
 
     def take_call(self, user_id: str) -> None:
         """Admit one model-calling action for `user_id`: UnknownUser if the token names no user the database knows,

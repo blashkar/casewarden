@@ -251,7 +251,9 @@ refuse to start if it differs from `CW_EMBEDDER`; after changing the embedder, r
 Tokens last 60 seconds by design. A web front end mints one per request for its logged-in user; an MCP client
 should get a fresh token for each call rather than hold one. They are Ed25519-signed: the web server holds the
 private key, the API and the MCP server only the public keys ([ADR-0013](docs/adr/0013-signed-agent-tokens.md)).
-`make up` makes a key pair into `.env` on first run.
+`make up` makes a key pair into `.env` on first run. Browser sessions are kept on the server: signing out, or 30
+minutes idle, or 8 hours, ends one everywhere its cookie was copied
+([ADR-0014](docs/adr/0014-server-side-sessions.md)).
 
 ## User-experience tests
 
@@ -297,6 +299,7 @@ step. A test that only passes on its one retry fails the run.
 - [ADR-0011](docs/adr/0011-readiness.md) Liveness and readiness
 - [ADR-0012](docs/adr/0012-trace-propagation.md) One trace from the web server to the model call
 - [ADR-0013](docs/adr/0013-signed-agent-tokens.md) Agent tokens signed with a key only the web server holds
+- [ADR-0014](docs/adr/0014-server-side-sessions.md) Browser sessions kept on the server
 
 The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.

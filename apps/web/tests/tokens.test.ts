@@ -1,4 +1,4 @@
-import { decodeJwt, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
+import { SignJWT, decodeJwt, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
 import { describe, expect, it } from "vitest";
 import { AGENT_AUDIENCE, mintAgentToken, readSession, signSession, signingKey } from "../lib/tokens";
 
@@ -44,23 +44,35 @@ describe("agent tokens", () => {
 
 describe("sessions", () => {
   it("round-trip", async () => {
-    expect(await readSession(await signSession("u-2", SECRET), SECRET)).toBe("u-2");
+    const ref = { userId: "u-2", sessionId: "s".repeat(43) };
+    expect(await readSession(await signSession(ref, SECRET), SECRET)).toEqual(ref);
   });
 
   it("reject another secret, garbage and nothing", async () => {
-    expect(await readSession(await signSession("u-2", OTHER), SECRET)).toBeNull();
+    expect(await readSession(await signSession({ userId: "u-2", sessionId: "s".repeat(43) }, OTHER), SECRET)).toBeNull();
     expect(await readSession("not-a-token", SECRET)).toBeNull();
     expect(await readSession(undefined, SECRET)).toBeNull();
   });
 
+  it("name a server-side session, or are not a session at all", async () => {
+    const noSession = await new SignJWT({})
+      .setProtectedHeader({ alg: "HS256" })
+      .setSubject("u-5")
+      .setAudience("casewarden-web")
+      .setIssuedAt()
+      .setExpirationTime("1h")
+      .sign(new TextEncoder().encode(SECRET));
+    expect(await readSession(noSession, SECRET)).toBeNull();
+  });
+
   it("cannot be replayed as an agent token, nor an agent token as a session", async () => {
-    const session = await signSession("u-3", SECRET);
+    const session = await signSession({ userId: "u-3", sessionId: "s".repeat(43) }, SECRET);
     await expect(jwtVerify(session, new TextEncoder().encode(SECRET), { audience: AGENT_AUDIENCE })).rejects.toThrow();
     expect(await readSession(await mintAgentToken("u-3", (await testKeys()).signing), SECRET)).toBeNull();
   });
 
   it("expire", async () => {
-    const old = await signSession("u-4", SECRET, Date.now() - 9 * 60 * 60 * 1000);
+    const old = await signSession({ userId: "u-4", sessionId: "s".repeat(43) }, SECRET, Date.now() - 9 * 60 * 60 * 1000);
     expect(await readSession(old, SECRET)).toBeNull();
   });
 });

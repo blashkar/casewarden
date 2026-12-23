@@ -95,5 +95,6 @@ async function call<T>(
     const body = (await res.json().catch(() => ({}))) as Partial<Problem> | { detail?: unknown; rule?: undefined };
     throw new AgentError(res.status, body.rule ?? (typeof body.detail === "string" ? body.detail : "error"));
   }
+  if (res.status === 204) return undefined as T; // no content: a check that passed, a session ended
   return (await res.json()) as T;
 }
