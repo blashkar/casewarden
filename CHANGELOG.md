@@ -19,6 +19,8 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Tighter token and trace checks:** an agent token's audience must be exactly `agent` (a list that includes it is
+  refused), and the attributes on a library span's links pass the same allowlist as the span's own.
 - **Browser sessions are kept on the server:** the cookie refers to a session row the agent service keeps (a 256-bit
   id from the CSPRNG, stored only as its hash). Signing out ends it everywhere its cookie was copied; "End all my
   sessions" ends all of a user's; 30 minutes idle or 8 hours ends one on the server. A new id at every sign-in,

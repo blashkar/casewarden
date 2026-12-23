@@ -40,6 +40,11 @@ unreachable agent service an error rather than a sign-out, which is right: witho
 ## Consequences
 
 - A copied cookie stops working when its owner signs out, ends all their sessions, goes idle or reaches eight hours.
+- A run page left open while a step is under way refreshes itself, and each refresh is a use of the session: it
+  keeps the session from going idle for as long as the page follows the step. That is bounded by the step (the
+  page stops refreshing once it ends, within the step budget, ADR-0009) and by the session's eight-hour lifetime.
+  Telling these refreshes apart from a person's own requests would need a second, non-extending check on the
+  server for one page; the bound makes it not worth it.
 - The web server still cannot read or write session rows except as the user its token names; a stolen web server
   can still mint tokens (ADR-0013) and so start sessions, as before.
 - Tests: `services/agent/tests/test_sessions.py` (logging out ends a copy at once, a new id at every sign-in, a

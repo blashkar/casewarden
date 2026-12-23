@@ -50,6 +50,7 @@ def forged(claims: dict, key, alg: str, **header) -> str:
         "unknown-kid",
         "no-kid",
         "web-audience",
+        "audience-list-including-agent",
         "expired",
         "too-long",
         "not-a-uuid",
@@ -71,6 +72,9 @@ def test_bad_tokens_are_refused(client, users, token):
         "unknown-kid": forged(claims, SIGNING.private, "EdDSA", kid="not-a-key-we-hold"),
         "no-kid": forged(claims, SIGNING.private, "EdDSA"),
         "web-audience": forged(claims | {"aud": "web"}, SIGNING.private, "EdDSA", kid=SIGNING.kid),
+        "audience-list-including-agent": forged(
+            claims | {"aud": ["casewarden-web", "agent"]}, SIGNING.private, "EdDSA", kid=SIGNING.kid
+        ),
         "expired": sign(uid, SIGNING, now=now - 120),
         "too-long": forged(claims | {"exp": now + 3600}, SIGNING.private, "EdDSA", kid=SIGNING.kid),
         "not-a-uuid": forged(claims | {"sub": "priya"}, SIGNING.private, "EdDSA", kid=SIGNING.kid),

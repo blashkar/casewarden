@@ -133,7 +133,7 @@ def sign(user_id: str, key: SigningKey, ttl: int = MAX_TTL, now: float | None = 
 
 def verify(token: str, keys: VerifyKeys) -> str:
     """The user id a token was signed for. EdDSA only, whatever the header claims (so no HS256, no "none"), by a
-    key id this verifier holds, for this audience, current, at most 60 seconds long, naming a UUID."""
+    key id this verifier holds, for exactly this audience, current, at most 60 seconds long, naming a UUID."""
     try:
         header = jwt.get_unverified_header(token)
     except jwt.PyJWTError as e:
@@ -147,6 +147,8 @@ def verify(token: str, keys: VerifyKeys) -> str:
         )
     except jwt.PyJWTError as e:
         raise TokenError("invalid_token") from e
+    if claims["aud"] != AUDIENCE:  # exactly the one audience the web server mints, never a list that includes it
+        raise TokenError("invalid_token")
     if claims["exp"] - claims["iat"] > MAX_TTL:
         raise TokenError("token_lifetime_too_long")
     try:
