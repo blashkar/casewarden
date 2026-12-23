@@ -35,7 +35,6 @@ jobs:
       CW_CHECKPOINT_PASSWORD: ci-only-checkpoint
       CW_DISPATCH_PASSWORD: ci-only-dispatch
       CW_AUDIT_PASSWORD: ci-only-audit
-      CW_TOKEN_SECRET: ci-only-token-secret-not-used-anywhere-else
       CW_MODEL: fake
       CW_EMBEDDER: hash
       HYPOTHESIS_PROFILE: ci
@@ -60,7 +59,11 @@ jobs:
       - name: Private-data check
         run: make private
       - name: Least privilege per container
-        run: scripts/check-compose-secrets.sh
+        # Compose needs the agent-token settings to render its config: a throwaway pair, in a .env for this step
+        # only, so the tests above never run with a signing key in their environment.
+        run: |
+          uv --directory services/agent run casewarden-agent-keys > .env
+          scripts/check-compose-secrets.sh
 
   web:
     runs-on: ubuntu-24.04
@@ -96,7 +99,6 @@ jobs:
       CW_CHECKPOINT_PASSWORD: ci-only-checkpoint
       CW_DISPATCH_PASSWORD: ci-only-dispatch
       CW_AUDIT_PASSWORD: ci-only-audit
-      CW_TOKEN_SECRET: ci-only-token-secret-not-used-anywhere-else
       CW_WEB_SESSION_SECRET: ci-only-web-session-secret-not-used-elsewhere
       CW_DEMO_LOGIN: "1"
       # The browser suite acts quickly as a few users; it runs with a limit it cannot reach, set here, not by luck.
@@ -111,6 +113,12 @@ jobs:
       - name: Install the web test dependencies (pnpm via corepack, pinned)
         working-directory: apps/web
         run: corepack enable && corepack install && pnpm install --frozen-lockfile
+      - name: Install uv (action and uv version both pinned)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.33"
+      - name: Throwaway agent-token keys for this run, never stored
+        run: uv --directory services/agent run casewarden-agent-keys --github-env >> "$GITHUB_ENV"
       - name: Build and start the stack
         run: docker compose --profile e2e up -d --build --wait
       - name: UX regression suite

@@ -7,32 +7,32 @@ import asyncio
 from datetime import date
 
 import pytest
+from agent_keys import SIGNING, VERIFY
 from fastapi.testclient import TestClient
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
 from casewarden import leaks
-from casewarden.api import mint_token
 from casewarden.checkpoints import postgres_checkpointer
 from casewarden.config import settings
 from casewarden.embed import HashEmbedder
 from casewarden.mcp_server import TOOLS, JwtVerifier, build
 from casewarden.models import FakeModel
 from casewarden.service import Service
+from casewarden.tokens import SigningKey, sign
 
 pytestmark = pytest.mark.db
-SECRET = "mcp-test-secret-" + "z" * 40
 
 
 @pytest.fixture(scope="module")
 def server(db, seeded):
     service = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")))
-    return build(service, SECRET)
+    return build(service, VERIFY)
 
 
 def call_as(server, user_id, tool, args):
     """Call a tool the way the SDK does after its bearer middleware has verified the token."""
-    token = asyncio.run(JwtVerifier(SECRET).verify_token(mint_token(user_id, SECRET)))
+    token = asyncio.run(JwtVerifier(VERIFY).verify_token(sign(user_id, SIGNING)))
     assert token is not None
     reset = auth_context_var.set(AuthenticatedUser(token))
     try:
@@ -47,7 +47,7 @@ def test_requests_without_a_valid_token_are_refused(server):
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
     headers = {"Accept": "application/json, text/event-stream"}
     assert client.post("/mcp", json=body, headers=headers).status_code == 401
-    bad = headers | {"Authorization": "Bearer " + mint_token("11111111-1111-1111-1111-111111111111", "wrong" * 10)}
+    bad = headers | {"Authorization": "Bearer " + sign("11111111-1111-1111-1111-111111111111", SigningKey.generate())}
     assert client.post("/mcp", json=body, headers=bad).status_code == 401
 
 
@@ -125,7 +125,7 @@ def test_mcp_tools_share_the_users_rate_limit(db, fresh, users):
     from casewarden.service import RateLimit, RateLimited
 
     checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
-    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(2, 3600)), SECRET)
+    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(2, 3600)), VERIFY)
     as_of = str(date(2026, 5, 1))
     call_as(limited, users["sam"], "search_policies", {"query": "overdraft fee", "as_of": as_of})
     call_as(limited, users["sam"], "ask_policy_question", {"question": "What is the overdraft fee?", "as_of": as_of})
@@ -138,7 +138,7 @@ def test_a_tool_refuses_a_token_for_an_unknown_user(db, fresh):
     from casewarden.service import RateLimit, UnknownUser
 
     checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
-    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(30, 3600)), SECRET)
+    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(30, 3600)), VERIFY)
     with pytest.raises(Exception) as e:
         call_as(
             limited, "00000000-0000-4000-8000-00000000dead", "search_policies", {"query": "fee", "as_of": "2026-05-01"}

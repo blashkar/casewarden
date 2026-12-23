@@ -1,7 +1,7 @@
 AGENT := services/agent
 UV := uv --directory $(AGENT)
 
-.PHONY: help hooks up db e2e e2e-update down reset corpus corpus-eval eval-db injection seed audit check lint format test test-rls private web
+.PHONY: help hooks up db e2e e2e-update down reset corpus corpus-eval eval-db injection seed audit check lint format test test-rls private web keys
 
 help:
 	@echo "make up       build and start the whole stack (needs .env, see .env.example); web on :3000"
@@ -15,7 +15,11 @@ hooks:
 	git config core.hooksPath .githooks
 
 # The whole stack: Postgres, setup (migrate, world, seed), API :8100, MCP :8200, web :3000, all on loopback.
-up:
+# The agent-token key pair in .env, made on first run (docs/adr/0013); an existing key is never replaced.
+keys:
+	scripts/ensure-agent-keys.sh
+
+up: keys
 	docker compose up -d --build --wait
 
 db:
@@ -98,7 +102,7 @@ E2E_ENV = -e CI -e POSTGRES_PASSWORD -e CW_WEB_SESSION_SECRET -e CW_WEB_URL=http
 	-e CW_WEB_DOWN_URL=http://web-agent-down:3000 -e CW_E2E_DB_HOST=db -e CW_E2E_DB_PORT=5432
 
 # The browser suite acts quickly as a few users, so its stack runs with a rate limit it cannot reach.
-e2e:
+e2e: keys
 	CW_RATE_LIMIT=$${E2E_RATE_LIMIT:-10000} CW_OTLP_ENDPOINT=$(E2E_OTLP) docker compose --profile e2e up -d --wait
 	docker compose run --rm setup > /dev/null
 	set -a; [ -f .env ] && . ./.env; set +a; \

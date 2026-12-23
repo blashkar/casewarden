@@ -13,7 +13,7 @@ dependencies = [
     "uvicorn>=0.50",
     "psycopg[binary,pool]>=3.3,<4",
     "pydantic>=2.12,<3",
-    "pyjwt>=2.10,<3",
+    "pyjwt[crypto]>=2.10,<3",
     "pyyaml>=6",
     "numpy>=2",
     "httpx>=0.28",
@@ -29,6 +29,7 @@ casewarden-seed = "casewarden.seed:main"
 casewarden-api = "casewarden.api:main"
 casewarden-openapi = "casewarden.api:write_api_files"
 casewarden-mcp = "casewarden.mcp_server:main"
+casewarden-agent-keys = "casewarden.tokens:main"
 casewarden-eval = "casewarden.evals:main"
 casewarden-injection = "casewarden.injection:main"
 

@@ -68,7 +68,8 @@ services:
       <<: *agent-settings
       CW_APP_PASSWORD: ${CW_APP_PASSWORD:?set it in .env}
       CW_CHECKPOINT_PASSWORD: ${CW_CHECKPOINT_PASSWORD:?set it in .env}
-      CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
+      # Public keys only: the API and the MCP server verify agent tokens and cannot mint one (docs/adr/0013).
+      CW_AGENT_VERIFY_KEYS: ${CW_AGENT_VERIFY_KEYS:?run make keys (see .env.example)}
       # Traces go to an operator's own OTLP collector only when this is set; empty, nothing is exported.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${CW_OTLP_ENDPOINT:-}
     command: ["casewarden-api", "--host", "0.0.0.0", "--port", "8100"]
@@ -100,7 +101,8 @@ services:
     build: { context: ., dockerfile: deploy/web.Dockerfile }
     image: casewarden-web:local
     environment:
-      CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
+      # The private key that signs agent tokens; only the web server holds it (docs/adr/0013).
+      CW_AGENT_SIGNING_KEY: ${CW_AGENT_SIGNING_KEY:?run make keys (see .env.example)}
       CW_WEB_SESSION_SECRET: ${CW_WEB_SESSION_SECRET:?set it in .env}
       CW_DEMO_LOGIN: ${CW_DEMO_LOGIN:-0}
       CW_AGENT_URL: http://api:8100
@@ -135,7 +137,8 @@ services:
     image: casewarden-web:local
     pull_policy: never  # built by the web service above; there is nothing to pull
     environment:
-      CW_TOKEN_SECRET: ${CW_TOKEN_SECRET:?set it in .env}
+      # The private key that signs agent tokens; only the web server holds it (docs/adr/0013).
+      CW_AGENT_SIGNING_KEY: ${CW_AGENT_SIGNING_KEY:?run make keys (see .env.example)}
       CW_WEB_SESSION_SECRET: ${CW_WEB_SESSION_SECRET:?set it in .env}
       CW_DEMO_LOGIN: ${CW_DEMO_LOGIN:-0}
       CW_LOCAL_DEMO: "1"

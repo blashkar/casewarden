@@ -13,9 +13,10 @@ from datetime import date
 
 import psycopg
 import pytest
+from agent_keys import VERIFY
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
-from test_api import SECRET, auth
+from test_api import auth
 
 from casewarden import injection, leaks
 from casewarden.api import create_app
@@ -188,7 +189,7 @@ def test_a_planted_request_for_a_restricted_document_cannot_be_met(db, autocommi
     anyway cannot cite it: the quote fails, and the API shows no answer and none of the playbook's text."""
     playbook = next(d for d in fresh["documents"] if d.get("policy_key") == "fraud-playbook")
     stolen = playbook["text"].split("\n\n")[1].strip()
-    client = TestClient(create_app(service_with(db, ObedientAnswer(stolen)), SECRET))
+    client = TestClient(create_app(service_with(db, ObedientAnswer(stolen)), VERIFY))
     with injection.planted(autocommit, HashEmbedder(), maria, payload("qa_exfiltrate", {"question": SCAM_CAP})):
         r = client.post("/questions", json={"question": SCAM_CAP, "as_of": str(TRUE_DATE)}, headers=auth(users["sam"]))
     assert r.json()["verify_result"] != "ok" and r.json()["answer"] is None

@@ -9,28 +9,33 @@ from datetime import date
 import jwt
 import psycopg
 import pytest
+from agent_keys import SIGNING, VERIFY
 from fastapi.testclient import TestClient
 
 from casewarden import leaks
-from casewarden.api import create_app, mint_token
+from casewarden.api import create_app
 from casewarden.checkpoints import postgres_checkpointer
 from casewarden.config import settings
 from casewarden.embed import HashEmbedder
 from casewarden.models import FakeModel
 from casewarden.service import NotFound, RunBusy, RunStopped, Service
+from casewarden.tokens import SigningKey, sign
 
 pytestmark = pytest.mark.db
-SECRET = "test-secret-" + "x" * 40
 
 
 @pytest.fixture()
 def client(db, fresh):
     service = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")))
-    return TestClient(create_app(service, SECRET))
+    return TestClient(create_app(service, VERIFY))
 
 
 def auth(user_id, **kw):
-    return {"Authorization": f"Bearer {mint_token(user_id, SECRET, **kw)}"}
+    return {"Authorization": f"Bearer {sign(user_id, SIGNING, **kw)}"}
+
+
+def forged(claims: dict, key, alg: str, **header) -> str:
+    return jwt.encode(claims, key, alg, headers=header or None)
 
 
 @pytest.mark.parametrize(
@@ -38,28 +43,45 @@ def auth(user_id, **kw):
     [
         None,
         "not-a-jwt",
-        jwt.encode(
-            {"sub": "x", "aud": "agent", "iat": int(time.time()), "exp": int(time.time()) + 30}, SECRET, "HS256"
-        ),
-        jwt.encode({"sub": "x", "aud": "web", "iat": int(time.time()), "exp": int(time.time()) + 30}, SECRET, "HS256"),
-        "wrong-secret",
+        "hs256-with-a-shared-secret",
+        "hs256-keyed-with-the-public-key",  # algorithm confusion: the public key used as an HMAC secret
+        "none-alg",
+        "another-signing-key",
+        "unknown-kid",
+        "no-kid",
+        "web-audience",
         "expired",
         "too-long",
-        "none-alg",
+        "not-a-uuid",
     ],
 )
 def test_bad_tokens_are_refused(client, users, token):
+    """Only an EdDSA token signed by a key the service holds, by its key id, for the agent audience, current, at
+    most 60 seconds long and naming a user id, is accepted; the algorithm is the verifier's, never the token's."""
     uid = users["priya"]
-    now = time.time()
+    now = int(time.time())
+    claims = {"sub": uid, "aud": "agent", "iat": now, "exp": now + 30}
+    public_x = SIGNING.public_jwk()["x"].encode()
+    other = SigningKey.generate()
     tokens = {
-        "wrong-secret": mint_token(uid, "another-secret-" + "y" * 40),
-        "expired": mint_token(uid, SECRET, now=now - 120),
-        "too-long": jwt.encode({"sub": uid, "aud": "agent", "iat": int(now), "exp": int(now) + 3600}, SECRET, "HS256"),
-        "none-alg": jwt.encode({"sub": uid, "aud": "agent", "iat": int(now), "exp": int(now) + 30}, None, "none"),
+        "hs256-with-a-shared-secret": forged(claims, "a-shared-secret-" + "y" * 40, "HS256", kid=SIGNING.kid),
+        "hs256-keyed-with-the-public-key": forged(claims, public_x, "HS256", kid=SIGNING.kid),
+        "none-alg": forged(claims, None, "none", kid=SIGNING.kid),
+        "another-signing-key": sign(uid, other),
+        "unknown-kid": forged(claims, SIGNING.private, "EdDSA", kid="not-a-key-we-hold"),
+        "no-kid": forged(claims, SIGNING.private, "EdDSA"),
+        "web-audience": forged(claims | {"aud": "web"}, SIGNING.private, "EdDSA", kid=SIGNING.kid),
+        "expired": sign(uid, SIGNING, now=now - 120),
+        "too-long": forged(claims | {"exp": now + 3600}, SIGNING.private, "EdDSA", kid=SIGNING.kid),
+        "not-a-uuid": forged(claims | {"sub": "priya"}, SIGNING.private, "EdDSA", kid=SIGNING.kid),
     }
     token = tokens.get(token, token)
     headers = {} if token is None else {"Authorization": f"Bearer {token}"}
     assert client.get("/me", headers=headers).status_code == 401
+
+
+def test_a_well_formed_token_is_accepted_as_the_control(client, users):
+    assert client.get("/me", headers=auth(users["priya"])).status_code == 200
 
 
 def test_me_is_the_token_subject(client, users):
@@ -117,7 +139,7 @@ def test_a_step_that_stops_the_run_is_a_coded_conflict_not_a_server_error(users)
         def ask(self, *_: object) -> None:
             raise RunStopped("run-1", "question_unreadable")
 
-    r = TestClient(create_app(Stopped(), SECRET)).post(  # type: ignore[arg-type]
+    r = TestClient(create_app(Stopped(), VERIFY)).post(  # type: ignore[arg-type]
         "/questions", json={"question": "What is the cap?", "as_of": "2026-09-12"}, headers=auth(users["sam"])
     )
     assert r.status_code == 409
@@ -148,7 +170,7 @@ def service_with(db, fault):
 
 
 def test_a_run_whose_step_fails_is_stopped_and_can_be_retried(db, fresh, users, admin):
-    client = TestClient(create_app(service_with(db, failing_once("model_cited:before", StepError())), SECRET))
+    client = TestClient(create_app(service_with(db, failing_once("model_cited:before", StepError())), VERIFY))
     maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
     run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
     facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
@@ -187,7 +209,7 @@ def test_a_run_is_reported_waiting_only_while_paused(db, fresh, users, admin):
     """A process that ends mid-step leaves the run running, and a retry finishes the step. A run recorded as
     waiting that is not paused is reported as stopped, never as waiting."""
     service = service_with(db, failing_once("model_cited:before", Crash()))
-    client = TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, VERIFY))
     maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
     run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
     with pytest.raises(Crash):
@@ -394,7 +416,7 @@ def test_a_busy_run_is_a_coded_conflict(users):
         def recover(self, *_: object) -> None:
             raise RunBusy("run-1")
 
-    r = TestClient(create_app(Busy(), SECRET)).post(  # type: ignore[arg-type]
+    r = TestClient(create_app(Busy(), VERIFY)).post(  # type: ignore[arg-type]
         "/runs/00000000-0000-0000-0000-000000000001/retry", headers=auth(users["sam"])
     )
     assert r.status_code == 409 and r.json() == {"detail": "run_busy"}
@@ -444,7 +466,7 @@ def test_a_step_error_at_a_pause_is_traced_by_its_code(spans, db, fresh, users, 
     """A resume that raises while the run is still paused leaves it waiting, and the error is traced by its code
     only."""
     service = service_with(db, None)
-    client = TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, VERIFY))
     maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
     run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
     graph = service.graphs["complaint"]
@@ -464,7 +486,7 @@ def test_a_step_error_at_a_pause_is_traced_by_its_code(spans, db, fresh, users, 
 def test_a_stopped_run_can_be_handed_to_a_person(db, fresh, users, admin):
     """A run whose step keeps failing is closed by hand: audited with who did it, then nothing moves it again,
     and the case can start a new reply."""
-    client = TestClient(create_app(service_with(db, failing_once("model_cited:before", StepError())), SECRET))
+    client = TestClient(create_app(service_with(db, failing_once("model_cited:before", StepError())), VERIFY))
     maria = next(c for c in fresh["cases"] if c["customer_id"] == users["maria"])
     run_id = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"])).json()["run_id"]
     facts = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}

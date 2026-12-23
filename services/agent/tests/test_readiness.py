@@ -10,10 +10,10 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import psycopg
 import pytest
+from agent_keys import VERIFY
 from fastapi.testclient import TestClient
 from psycopg_pool import PoolTimeout
 from tcp_relay import Relay
-from test_api import SECRET
 
 from casewarden.api import create_app
 from casewarden.checkpoints import postgres_checkpointer
@@ -62,7 +62,7 @@ def answers(client) -> tuple[int, dict, int]:
 
 
 def test_a_ready_service_answers_200(db, seeded):
-    assert answers(TestClient(create_app(service_with(db), SECRET))) == (200, {"status": "ready"}, 200)
+    assert answers(TestClient(create_app(service_with(db), VERIFY))) == (200, {"status": "ready"}, 200)
 
 
 @pytest.mark.parametrize("code", ["database", "checkpointer"])
@@ -76,18 +76,18 @@ def test_a_failed_check_answers_503_with_its_code_and_liveness_stays_up(db, seed
         monkeypatch.setattr(
             service.readiness.checkpointer.conn, "connection", lambda timeout: (_ for _ in ()).throw(PoolTimeout("x"))
         )
-    client = TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, VERIFY))
     assert answers(client) == (503, {"detail": "not_ready", "code": code}, 200)
 
 
 def test_vectors_from_another_embedder_answer_503(db, seeded):
-    client = TestClient(create_app(service_with(db, OtherEmbedder()), SECRET))
+    client = TestClient(create_app(service_with(db, OtherEmbedder()), VERIFY))
     assert answers(client) == (503, {"detail": "not_ready", "code": "embedder_mismatch"}, 200)
 
 
 def test_the_service_is_ready_again_when_the_database_is_back_without_a_restart(db, seeded, monkeypatch):
     service = service_with(db)
-    client = TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, VERIFY))
     real, calls = service.db.embed_models, []
 
     def down_once(timeout):
@@ -104,7 +104,7 @@ def test_the_service_is_ready_again_when_the_database_is_back_without_a_restart(
 def test_connections_the_server_dropped_are_replaced(db, seeded, admin):
     """Every connection of the app and the checkpointer is ended in the database, as a restart would end them. While
     the pools replace them the service may read as not ready for a moment; it is ready again without a restart."""
-    client = TestClient(create_app(service_with(db), SECRET))
+    client = TestClient(create_app(service_with(db), VERIFY))
     assert eventually_ready(client)
     admin.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename IN ('cw_app', 'cw_checkpoint')")
     admin.commit()
@@ -113,7 +113,7 @@ def test_connections_the_server_dropped_are_replaced(db, seeded, admin):
 
 def test_a_result_is_reused_within_its_ttl(db, seeded, monkeypatch):
     service = service_with(db)
-    client = TestClient(create_app(service, SECRET))
+    client = TestClient(create_app(service, VERIFY))
     assert eventually_ready(client)
     service.readiness.ttl = 60
     service.readiness._check = None  # a fresh period starts with the next call
@@ -125,7 +125,7 @@ def test_a_result_is_reused_within_its_ttl(db, seeded, monkeypatch):
 
 
 def test_the_mcp_server_has_liveness_and_readiness_without_a_token(db, seeded):
-    client = TestClient(build(service_with(db), SECRET).streamable_http_app())
+    client = TestClient(build(service_with(db), VERIFY).streamable_http_app())
     assert client.get("/health").json() == {"status": "ok"}
     assert (client.get("/ready").status_code, client.get("/ready").json()) == (200, {"status": "ready"})
 
@@ -154,7 +154,7 @@ def served_through_a_relay(seeded):
     db = Database(through(relay, "cw_app"))
     service = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(through(relay, "cw_checkpoint")))
     service.readiness.ttl = 0.2
-    server = uvicorn.Server(uvicorn.Config(create_app(service, SECRET), port=0, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(create_app(service, VERIFY), port=0, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     while not server.started:

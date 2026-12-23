@@ -7,30 +7,31 @@ import re
 import time
 
 import pytest
+from agent_keys import SIGNING, VERIFY
 from fastapi.testclient import TestClient
 from opentelemetry.trace import StatusCode
 
-from casewarden.api import create_app, mint_token
+from casewarden.api import create_app
 from casewarden.checkpoints import postgres_checkpointer
 from casewarden.config import settings
 from casewarden.embed import HashEmbedder
 from casewarden.models import FakeModel
 from casewarden.service import Service
+from casewarden.tokens import sign
 
 pytestmark = pytest.mark.db
-SECRET = "telemetry-test-secret-" + "t" * 40
 
 
 def test_flows_are_traced_and_spans_carry_no_text(spans, db, fresh, users):
     spans.clear()
     client = TestClient(
         create_app(
-            Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint"))), SECRET
+            Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint"))), VERIFY
         )
     )
 
     def h(handle):
-        return {"Authorization": f"Bearer {mint_token(users[handle], SECRET)}"}
+        return {"Authorization": f"Bearer {sign(users[handle], SIGNING)}"}
 
     q = next(q for q in fresh["questions"] if q["policy_key"] == "transfer-scam-reimbursement")
     for mode in ("pipeline", "agent"):
@@ -137,11 +138,11 @@ def checkpointer():
 
 def background_client(db) -> TestClient:
     """A service that runs steps on its worker pool, as deployed, so a step's spans come from another thread."""
-    return TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer(), step_workers=2), SECRET))
+    return TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer(), step_workers=2), VERIFY))
 
 
 def as_user(user_id: str, **headers: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {mint_token(user_id, SECRET)}", **headers}
+    return {"Authorization": f"Bearer {sign(user_id, SIGNING)}", **headers}
 
 
 def settled(client, run_id: str, user_id: str) -> None:
@@ -187,7 +188,7 @@ def test_a_request_and_its_background_step_join_the_callers_trace(spans, db, fre
     ],
 )
 def test_a_malformed_traceparent_is_ignored_and_never_an_error(spans, db, users, header):
-    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), SECRET))
+    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), VERIFY))
     spans.clear()
     r = client.get("/me", headers=as_user(users["sam"], traceparent=header, tracestate="=,%%%," * 40))
     assert r.status_code == 200
@@ -197,7 +198,7 @@ def test_a_malformed_traceparent_is_ignored_and_never_an_error(spans, db, users,
 
 def test_baggage_from_a_caller_never_reaches_a_span(spans, db, users):
     """Only trace context is read; baggage, which could carry anything, is ignored."""
-    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), SECRET))
+    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), VERIFY))
     spans.clear()
     carried = "question=what-is-my-balance"
     r = client.get("/me", headers=as_user(users["sam"], traceparent=traceparent(), baggage=carried))
@@ -207,7 +208,7 @@ def test_baggage_from_a_caller_never_reaches_a_span(spans, db, users):
 def test_a_request_has_one_span_and_it_is_casewardens(spans, db, users):
     """The framework adds no spans of its own (raw paths, queries, baggage, exception messages): the request span is
     the one that records the route template only."""
-    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), SECRET))
+    client = TestClient(create_app(Service(db, FakeModel(), HashEmbedder(), checkpointer()), VERIFY))
     spans.clear()
     client.get("/me?x=1", headers=as_user(users["sam"]))
     assert [s.name for s in spans.get_finished_spans()] == ["http.request"]

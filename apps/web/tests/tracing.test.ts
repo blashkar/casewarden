@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { context, propagation, ROOT_CONTEXT, SpanStatusCode, trace } from "@opentelemetry/api";
 import { InMemorySpanExporter } from "@opentelemetry/sdk-trace";
+import { exportJWK, generateKeyPair } from "jose";
 
 vi.mock("server-only", () => ({}));
 
@@ -9,7 +10,8 @@ const SECRET_BODY = "my card was used at a shop I have never visited";
 const exported = new InMemorySpanExporter();
 
 beforeAll(async () => {
-  process.env.CW_TOKEN_SECRET = "tracing-test-secret-" + "x".repeat(40);
+  const pair = await generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true });
+  process.env.CW_AGENT_SIGNING_KEY = JSON.stringify({ ...(await exportJWK(pair.privateKey)), kid: "tracing-test" });
   process.env.CW_AGENT_URL = "http://agent.test";
   const { startTracing } = await import("../lib/tracing");
   await startTracing(exported);

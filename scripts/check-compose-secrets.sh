@@ -1,9 +1,12 @@
 #!/bin/sh
 # Least privilege per container: only `setup` may hold the admin or owner password, the API and MCP may not
-# hold the dispatch or audit passwords either, and the web front end holds no database password at all.
+# hold the dispatch or audit passwords either, and the web front end holds no database password at all. Agent
+# tokens are signed by the web server alone: no other service holds the signing key, and the services that verify
+# hold the public keys only (docs/adr/0013). The e2e profile's services are checked too.
 set -eu
-config=$(docker compose config --format json)
+config=$(docker compose --profile e2e config --format json)
 has() { printf '%s' "$config" | python3 -c "import json,sys; e=json.load(sys.stdin)['services']['$1'].get('environment') or {}; sys.exit(0 if '$2' in e else 1)"; }
+services=$(printf '%s' "$config" | python3 -c "import json,sys; print(' '.join(json.load(sys.stdin)['services']))")
 fail=0
 for svc in api mcp web; do
   for var in POSTGRES_PASSWORD CW_OWNER_PASSWORD CW_DISPATCH_PASSWORD CW_AUDIT_PASSWORD; do
@@ -17,6 +20,20 @@ for var in CW_WEB_SESSION_SECRET; do
   for svc in api mcp; do
     if has "$svc" "$var"; then echo "check-compose-secrets: $svc must not get $var" >&2; fail=1; fi
   done
+done
+for svc in $services; do
+  case "$svc" in
+    web | web-agent-down) ;;
+    *)
+      for var in CW_AGENT_SIGNING_KEY CW_AGENT_SIGNING_KEY_FILE; do
+        if has "$svc" "$var"; then echo "check-compose-secrets: only the web server may hold $var, not $svc" >&2; fail=1; fi
+      done
+      ;;
+  esac
+  if has "$svc" CW_TOKEN_SECRET; then echo "check-compose-secrets: $svc must not get a shared token secret" >&2; fail=1; fi
+done
+for svc in api mcp; do
+  if ! has "$svc" CW_AGENT_VERIFY_KEYS; then echo "check-compose-secrets: $svc needs CW_AGENT_VERIFY_KEYS" >&2; fail=1; fi
 done
 [ "$fail" = 0 ] && echo "check-compose-secrets: ok"
 exit "$fail"

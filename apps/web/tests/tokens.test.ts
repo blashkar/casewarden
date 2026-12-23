@@ -1,22 +1,44 @@
-import { decodeJwt, decodeProtectedHeader, jwtVerify } from "jose";
+import { decodeJwt, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
 import { describe, expect, it } from "vitest";
-import { AGENT_AUDIENCE, mintAgentToken, readSession, signSession } from "../lib/tokens";
+import { AGENT_AUDIENCE, mintAgentToken, readSession, signSession, signingKey } from "../lib/tokens";
 
 const SECRET = "web-test-secret-".padEnd(48, "x");
 const OTHER = "another-secret-".padEnd(48, "y");
 
+/** A key pair as `casewarden-agent-keys` makes one: the private JWK for the web server, the public for verifiers. */
+async function testKeys() {
+  const pair = await generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true });
+  const kid = "test-key";
+  const privateJwk = { ...(await exportJWK(pair.privateKey)), kid };
+  const publicJwk = { ...(await exportJWK(pair.publicKey)), kid };
+  return { signing: await signingKey(JSON.stringify(privateJwk)), privateJwk, publicJwk };
+}
+
 describe("agent tokens", () => {
-  it("name the user, the agent audience and live 60 seconds", async () => {
-    const t = await mintAgentToken("u-1", SECRET, 1_000_000_000_000);
+  it("are EdDSA with the key's id, name the user and the agent audience, and live 60 seconds", async () => {
+    const { signing } = await testKeys();
+    const t = await mintAgentToken("u-1", signing, 1_000_000_000_000);
     const claims = decodeJwt(t);
-    expect(decodeProtectedHeader(t).alg).toBe("HS256");
+    expect(decodeProtectedHeader(t)).toEqual({ alg: "EdDSA", kid: "test-key" });
     expect(claims.sub).toBe("u-1");
     expect(claims.aud).toBe(AGENT_AUDIENCE);
     expect((claims.exp ?? 0) - (claims.iat ?? 0)).toBe(60);
   });
 
-  it("refuse short secrets", async () => {
-    await expect(mintAgentToken("u-1", "short")).rejects.toThrow();
+  it("verify with the public key alone, as the agent service does", async () => {
+    const { signing, publicJwk } = await testKeys();
+    const t = await mintAgentToken("u-1", signing);
+    const verifier = await importJWK(publicJwk, "EdDSA");
+    const { payload } = await jwtVerify(t, verifier, { audience: AGENT_AUDIENCE, algorithms: ["EdDSA"] });
+    expect(payload.sub).toBe("u-1");
+  });
+
+  it("refuse a signing key that is not a private Ed25519 JWK with a key id", async () => {
+    const { privateJwk, publicJwk } = await testKeys();
+    await expect(signingKey(JSON.stringify(publicJwk))).rejects.toThrow("private Ed25519 JWK");
+    await expect(signingKey(JSON.stringify({ ...privateJwk, kid: undefined }))).rejects.toThrow();
+    await expect(signingKey(JSON.stringify({ kty: "oct", k: "c2VjcmV0", kid: "x" }))).rejects.toThrow();
+    await expect(signingKey("not json")).rejects.toThrow();
   });
 });
 
@@ -34,7 +56,7 @@ describe("sessions", () => {
   it("cannot be replayed as an agent token, nor an agent token as a session", async () => {
     const session = await signSession("u-3", SECRET);
     await expect(jwtVerify(session, new TextEncoder().encode(SECRET), { audience: AGENT_AUDIENCE })).rejects.toThrow();
-    expect(await readSession(await mintAgentToken("u-3", SECRET), SECRET)).toBeNull();
+    expect(await readSession(await mintAgentToken("u-3", (await testKeys()).signing), SECRET)).toBeNull();
   });
 
   it("expire", async () => {

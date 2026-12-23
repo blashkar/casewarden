@@ -19,6 +19,11 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **Agent tokens are Ed25519-signed:** the web server signs with a private key; the API and the MCP server verify
+  with public keys only, accept EdDSA alone (HS256 and `none` refused), match the key id, and refuse to start
+  holding a signing key. A verifier holds the current and, during a rotation, the previous key. `make up` makes a
+  pair on first run; CI uses throwaway keys; the compose check enforces who holds which (ADR-0013). The shared
+  `CW_TOKEN_SECRET` is gone; the session cookie keeps its own secret.
 - **Checkpoint tables are created once:** the migration (`casewarden-migrate`, the stack's setup service) creates
   LangGraph's checkpoint tables as `cw_checkpoint`, under an advisory lock; the API and the MCP server only check
   they are there and current, and fail with a clear message if not. A start-up failure closes every pool opened.
