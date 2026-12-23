@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build
 ENV NEXT_TELEMETRY_DISABLED=1
 # pnpm comes from corepack at the version and SHA-512 pinned in package.json's packageManager field.
 RUN corepack enable
@@ -8,7 +8,7 @@ RUN corepack install && pnpm install --frozen-lockfile
 COPY apps/web ./
 RUN pnpm build && pnpm prune --prod
 
-FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 # Security fixes Debian has published since the base image was built, and no npm or corepack: the app runs with
 # node alone, and a package manager (with what it bundles) is only something to patch. CI scans what is left.
 RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* \
