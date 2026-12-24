@@ -19,13 +19,14 @@ import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, Field, field_validator
 
 from . import api_models as out
 from . import openapi_ts, retrieval, telemetry, tokens
 from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
-from .db import Database
+from .db import Database, pool_size
 from .embed import check_embedder, make_embedder
 from .models import make_model
 from .service import (
@@ -184,6 +185,12 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
     def at_capacity(_: Request, __: AtCapacity) -> JSONResponse:
         # Nothing was written; the same request can simply be sent again.
         return JSONResponse({"detail": "at_capacity"}, 503, headers={"Retry-After": "5"})
+
+    @app.exception_handler(PoolTimeout)
+    def pool_exhausted(_: Request, __: PoolTimeout) -> JSONResponse:
+        # Pools are sized for every question and step at once (docs/adr/0009), so this means they were not. Unlike
+        # at_capacity, an earlier write of the same request may already have been committed: read before retrying.
+        return JSONResponse({"detail": "pool_exhausted"}, 503, headers={"Retry-After": "5"})
 
     @app.exception_handler(RunBusy)
     def busy(_: Request, __: RunBusy) -> JSONResponse:
@@ -370,23 +377,28 @@ def write_api_files(argv: list[str] | None = None) -> None:
         print(path.relative_to(REPO))
 
 
-def build_service() -> Service:
-    """The service as deployed. A failure at start-up (the embedder, the checkpoint tables, anything) closes every
-    pool opened so far, so the process exits at once instead of waiting on their worker threads."""
+def build_service(steps: bool = True) -> Service:
+    """The service as deployed; without `steps`, for a process that only answers questions (the MCP server), with no
+    background workers. Each pool has room for every question and step at once, plus spare connections for everything
+    else. A failure at start-up (the embedder, the checkpoint tables, anything) closes every pool opened so far, so
+    the process exits at once instead of waiting on their worker threads."""
     s = settings()
-    db = Database(s.dsn("cw_app"))
+    step_workers = s.step_workers if steps else 0
+    size = pool_size(s.question_workers, step_workers, s.spare_connections)
+    db = Database(s.dsn("cw_app"), max_size=size)
     checkpointer = None
     try:
         embedder = make_embedder(s.embedder, s.ollama_url, REPO / ".cache" / "embeddings")
         check_embedder(db.embed_models(), embedder.name)  # fail at startup, not with quietly poor answers
-        checkpointer = postgres_checkpointer(s.dsn("cw_checkpoint"))  # checks the migration's tables are there
+        checkpointer = postgres_checkpointer(s.dsn("cw_checkpoint"), size)  # checks the migration's tables are there
         return Service(
             db,
             make_model(s.model, s.ollama_url, s.ollama_model),
             embedder,
             checkpointer,
             step_budget=s.step_budget,
-            step_workers=s.step_workers,
+            step_workers=step_workers,
+            question_workers=s.question_workers,
             rate_limit=RateLimit(s.rate_limit, s.rate_window_seconds),
             sessions=SessionPolicy(s.session_idle_minutes * 60, s.session_hours * 3600),
         )

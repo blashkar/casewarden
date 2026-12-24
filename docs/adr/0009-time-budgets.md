@@ -42,6 +42,24 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   60-second margin for retrieval and the network, read from the same `CW_STEP_BUDGET_SECONDS`; the margin is
   typical, not a bound, so a wait that still runs out is reported as `still_working`, never as a refusal. A guard
   test keeps the service's and the front end's defaults equal.
+- **Questions are bounded too.** A question holds its request thread, a run lock and, at times, a database
+  connection until it is answered, so at most `CW_QUESTION_WORKERS` (default 4) are answered at once per process.
+  A slot is taken after the rate limit is checked and before anything is written, without waiting; one more
+  question answers `503 at_capacity` with `Retry-After`, recording nothing, and the MCP tool raises a tool error
+  that begins `at_capacity`. The slot is freed on every path, a model error or a busy lock included.
+- **Pools are sized from the bounds.** Every question and step holds at most one connection of each pool (the
+  database, the run locks, the checkpoints) at a time, so each pool has `CW_QUESTION_WORKERS + CW_STEP_WORKERS +
+  CW_DB_SPARE_CONNECTIONS` (default 4) connections, and the service refuses to start, naming the settings and the
+  numbers, if any pool has no room beyond the questions and steps. The spare connections keep the requests that
+  must stay fast while every question and step is under way (another user's status read, a handoff, a session
+  check, and with it every page) from waiting behind them. A query is rewritten and embedded before a connection is
+  taken, so a slow embedding server holds no connection. A request that still finds no connection within 10 seconds
+  answers `503 pool_exhausted`: unlike `at_capacity`, an earlier write of that request may have been committed, so
+  a client reads before it retries.
+- **The bounds are per process.** The API and the MCP server are separate processes, each with its own question
+  slots; the MCP server runs no background steps. With the defaults, at most 8 questions and 4 steps are under way
+  at once, and the two processes open at most 36 + 24 = 60 connections to Postgres between them, within its default
+  of 100.
 
 ## Alternatives considered
 
@@ -57,7 +75,8 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
 ## Consequences
 
 - Clients start an action and follow the run; the web front end does both, and API clients poll `GET /runs/{id}`.
-- Capacity is explicit: at most `CW_STEP_WORKERS` steps at once per service process, and `503` beyond that.
+- Capacity is explicit: at most `CW_STEP_WORKERS` steps and `CW_QUESTION_WORKERS` questions at once per service
+  process, and `503` beyond that. Raising either raises the connections each pool may open.
 - A step whose model calls need more than the budget ends without them, and a person picks the run up or the
   officer retries; a slower model needs a larger budget, set once.
 - Tests: an action answers `202` with its writes committed and the step finishes in the background; a second action
@@ -66,4 +85,8 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   the case; a finished run is not retried; after an interrupted resume, the same decision queues the letter once, a
   different one is refused with nothing queued, and a handoff closes the run with nothing queued; a worker and the
   run lock are released when taking the lock fails or the executor refuses the step; a call that could not end before
-  the deadline is not started; the budget defaults agree; the browser flows pass unchanged.
+  the deadline is not started; the budget defaults agree; the browser flows pass unchanged. With every question slot
+  and worker held by a slow model, more questions are refused at once with nothing recorded, and another user's
+  status read, handoff and session check still answer within two seconds; a failed question frees its slot; no query
+  is embedded while a connection is held; an MCP question at capacity is a tool error; a pool too small for the
+  bounds fails at start-up; a request that finds no connection answers `503 pool_exhausted`.

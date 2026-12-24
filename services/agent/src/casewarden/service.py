@@ -26,9 +26,10 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 from opentelemetry import trace
+from psycopg_pool import ConnectionPool
 
 from .config import STEP_BUDGET_SECONDS
-from .db import Database, RunLock
+from .db import Database, RunLock, check_capacity
 from .embed import Embedder
 from .graphs.compiler import compile_workflow, load
 from .graphs.nodes import Ctx, NodeError
@@ -125,7 +126,8 @@ def session_hash(session_id: str) -> bytes:
 
 
 class AtCapacity(Exception):
-    """Every worker that runs steps in the background is busy. Raised before anything is written."""
+    """Every worker that runs steps in the background, or every question slot, is busy. Raised before anything is
+    written."""
 
 
 class RunStopped(Exception):
@@ -202,12 +204,16 @@ class Service:
         fault: Callable[[str], None] | None = None,
         step_budget: float = STEP_BUDGET_SECONDS,
         step_workers: int = 0,
+        question_workers: int = 0,
         rate_limit: RateLimit | None = None,
         sessions: SessionPolicy = SessionPolicy(),
     ):
         """With `step_workers`, the steps that follow an action (starting a complaint, confirming facts, deciding,
         retrying) run in the background on at most that many threads, and the action returns as soon as its own
-        writes are committed. Without, they run in the caller's thread, as in tests."""
+        writes are committed. Without, they run in the caller's thread, as in tests. With `question_workers`, at most
+        that many questions are answered at once, and one more is refused before it writes anything (a question runs
+        in its request, so it holds a request thread as well). Each pool must have room for every question and step
+        at once and more besides, or this raises ValueError naming the settings."""
         self.db, self.model, self.embedder, self.fault = db, model, embedder, fault
         self.readiness = Readiness(db, checkpointer, embedder.name)
         self.step_budget = step_budget
@@ -215,6 +221,12 @@ class Service:
         self.sessions = sessions
         self._pool = ThreadPoolExecutor(step_workers, thread_name_prefix="casewarden-step") if step_workers else None
         self._slots = threading.BoundedSemaphore(step_workers) if step_workers else None
+        self._questions = threading.BoundedSemaphore(question_workers) if question_workers else None
+        if question_workers or step_workers:
+            pools = {"database": db.pool.max_size, "run lock": db.locks.max_size}
+            if isinstance(pool := getattr(checkpointer, "conn", None), ConnectionPool):
+                pools["checkpoint"] = pool.max_size
+            check_capacity(question_workers, step_workers, pools)
         self.graphs: dict[str, Any] = {
             w: compile_workflow(load(w)).compile(checkpointer=checkpointer) for w in WORKFLOWS
         }
@@ -301,6 +313,19 @@ class Service:
         if not self._slots.acquire(blocking=False):
             raise AtCapacity()
         return self._slots
+
+    @contextmanager
+    def _question_slot(self) -> Iterator[None]:
+        """One of the slots for questions answered at once, or AtCapacity without waiting. Freed on every path."""
+        if self._questions is None:
+            yield
+            return
+        if not self._questions.acquire(blocking=False):
+            raise AtCapacity()
+        try:
+            yield
+        finally:
+            self._questions.release()
 
     @contextmanager
     def _owning(self, background: bool) -> Iterator[_Step]:
@@ -555,20 +580,21 @@ class Service:
         self, user_id: str, question: str, as_of: date, workflow: Literal["policy_qa", "policy_qa_agent"] = "policy_qa"
     ) -> RunView:
         self.take_call(user_id)
-        run_id, question_id = str(uuid4()), str(uuid4())
-        with self.db.as_user(user_id) as conn:
-            conn.execute(
-                """INSERT INTO app.runs (id, owner_id, thread_id, workflow, status, started_by)
-                   VALUES (%s, %s, %s, %s, 'running', %s)""",
-                (run_id, user_id, str(uuid4()), workflow, user_id),
-            )
-            conn.execute(
-                "INSERT INTO app.questions (id, run_id, user_id, body, as_of) VALUES (%s, %s, %s, %s, %s)",
-                (question_id, run_id, user_id, question, as_of),
-            )
-        run = self._run(user_id, run_id)
-        with self._step(run_id):  # a question is answered within the request, never in the background
-            return self._invoke(user_id, run, self._first_step(user_id, run))
+        with self._question_slot():  # before anything is written: a full service records nothing
+            run_id, question_id = str(uuid4()), str(uuid4())
+            with self.db.as_user(user_id) as conn:
+                conn.execute(
+                    """INSERT INTO app.runs (id, owner_id, thread_id, workflow, status, started_by)
+                       VALUES (%s, %s, %s, %s, 'running', %s)""",
+                    (run_id, user_id, str(uuid4()), workflow, user_id),
+                )
+                conn.execute(
+                    "INSERT INTO app.questions (id, run_id, user_id, body, as_of) VALUES (%s, %s, %s, %s, %s)",
+                    (question_id, run_id, user_id, question, as_of),
+                )
+            run = self._run(user_id, run_id)
+            with self._step(run_id):  # a question is answered within the request, never in the background
+                return self._invoke(user_id, run, self._first_step(user_id, run))
 
     def answer_text(self, user_id: str, answer_id: str) -> dict[str, Any] | None:
         with self.db.as_user(user_id) as conn:

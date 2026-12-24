@@ -70,6 +70,11 @@ class Settings:
     # How many steps of runs the agent service runs in the background at once; an action beyond that is refused
     # with 503 before it writes anything.
     step_workers: int = field(default_factory=lambda: int(_env("CW_STEP_WORKERS", "4")))
+    # How many questions one process answers at once; each holds its request until answered, so one more is refused
+    # with 503 before it writes anything (docs/adr/0009).
+    question_workers: int = field(default_factory=lambda: int(_env("CW_QUESTION_WORKERS", "4")))
+    # Connections each pool keeps beyond one per question and step, for status reads, handoffs and session checks.
+    spare_connections: int = field(default_factory=lambda: int(_env("CW_DB_SPARE_CONNECTIONS", "4")))
     # Model-calling actions each user may make per window, across the API and the MCP server (docs/adr/0010).
     rate_limit: int = field(default_factory=lambda: int(_env("CW_RATE_LIMIT", "30")))
     rate_window_seconds: int = field(default_factory=lambda: int(_env("CW_RATE_WINDOW_SECONDS", "60")))

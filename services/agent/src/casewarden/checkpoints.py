@@ -17,7 +17,7 @@ from psycopg.conninfo import make_conninfo
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 
-from .db import CLIENT_LIMITS
+from .db import CLIENT_LIMITS, POOL_WAIT_SECONDS
 
 # Taken around LangGraph's table setup, so callers that run it at the same time wait for each other.
 SETUP_LOCK = 0x6377_6C67_7365_7470  # "cwlgsetp"
@@ -72,6 +72,7 @@ def postgres_checkpointer(dsn: str, max_size: int = 8) -> PostgresSaver:
         dsn,
         min_size=1,
         max_size=max_size,
+        timeout=POOL_WAIT_SECONDS,
         open=True,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, **CLIENT_LIMITS},
         check=ConnectionPool.check_connection,

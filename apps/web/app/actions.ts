@@ -6,6 +6,7 @@ import { agent, AgentError } from "@/lib/agent";
 import { cookieSecure } from "@/lib/cookies";
 import { demoUsers } from "@/lib/demo";
 import { runPath, uuidOrThrow } from "@/lib/ids";
+import { ASK_REFUSALS } from "@/lib/labels";
 import { setting } from "@/lib/env";
 import { currentSession, currentUser, SESSION_COOKIE } from "@/lib/session";
 import { readSession, signSession } from "@/lib/tokens";
@@ -82,12 +83,8 @@ export async function ask(_: AskState, form: FormData): Promise<AskState> {
     });
     return { view: result, answer: result.answer };
   } catch (e) {
-    if (e instanceof AgentError && e.detail === STILL_WORKING) {
-      return { note: "This question is still being answered; ask again in a moment." };
-    }
-    if (e instanceof AgentError && e.detail === "rate_limited") {
-      return { note: "You are asking faster than allowed; wait a minute and ask again." };
-    }
+    const note = e instanceof AgentError && Object.hasOwn(ASK_REFUSALS, e.detail) ? ASK_REFUSALS[e.detail] : undefined;
+    if (note) return { note };
     return { error: e instanceof AgentError ? e.detail : "the agent service is unavailable" };
   }
 }

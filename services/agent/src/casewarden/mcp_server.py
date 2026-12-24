@@ -15,12 +15,13 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import retrieval, telemetry
-from .service import Service
+from .service import AtCapacity, Service
 from .tokens import AUDIENCE, TokenError, VerifyKeys, verify
 
 
@@ -90,8 +91,9 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
         check_as_of(as_of)
         uid = caller()
         service.take_call(uid)
+        prepared = retrieval.Prepared(service.embedder, query)  # embedded before a connection is taken
         with service.db.as_user(uid) as conn:
-            hits = retrieval.search(conn, service.embedder, query, as_of, k=max(1, min(limit, 10)), kinds=["policy"])
+            hits = retrieval.search_prepared(conn, prepared, as_of, k=max(1, min(limit, 10)), kinds=["policy"])
             retrieval.record_reads(conn, uid, "mcp", {h.document_id for h in hits})
         return [{"document_id": h.document_id, "title": h.title, "untrusted_document_text": h.text} for h in hits]
 
@@ -99,7 +101,11 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
     def ask_policy_question(question: str, as_of: date) -> dict[str, Any]:
         check_as_of(as_of)
         uid = caller()
-        view = service.ask(uid, question, as_of)
+        try:
+            view = service.ask(uid, question, as_of)
+        except AtCapacity as e:
+            # Nothing was recorded; the same question can be asked again in a few seconds.
+            raise ToolError("at_capacity: this server is answering all the questions it can; ask again shortly") from e
         row = service.answer_text(uid, view.answer_id) if view.answer_id and view.verify_result == "ok" else None
         if row is None:
             return {"outcome": view.outcome, "untrusted_quotes": [], "summary": None}
@@ -129,7 +135,7 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     telemetry.setup("casewarden-mcp")
     url = f"http://127.0.0.1:{args.port}"
-    app = build(build_service(), settings().agent_verify_keys, url).streamable_http_app(host=args.host)
+    app = build(build_service(steps=False), settings().agent_verify_keys, url).streamable_http_app(host=args.host)
     uvicorn.run(app, host=args.host, port=args.port)
 
 
