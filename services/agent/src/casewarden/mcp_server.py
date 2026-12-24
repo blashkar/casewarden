@@ -8,6 +8,8 @@ runs as the token's subject under row-level security, exactly as the API does.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from typing import Any
 
@@ -15,12 +17,13 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import retrieval, telemetry
-from .service import Service
+from .service import AtCapacity, QuestionsUnderWay, Service
 from .tokens import AUDIENCE, TokenError, VerifyKeys, verify
 
 
@@ -52,6 +55,19 @@ def caller() -> str:
     if token is None or not token.subject:
         raise PermissionError("unauthenticated")
     return token.subject
+
+
+@contextmanager
+def refusals() -> Iterator[None]:
+    """A refusal for capacity as a tool error whose text begins with its code. Nothing was recorded either way."""
+    try:
+        yield
+    except QuestionsUnderWay as e:
+        raise ToolError(
+            "own_questions_under_way: your other questions are still being answered; ask once one has finished"
+        ) from e
+    except AtCapacity as e:
+        raise ToolError("at_capacity: this server is answering all the questions it can; ask again shortly") from e
 
 
 TOOLS = ("search_policies", "ask_policy_question")  # tests/test_mcp.py checks this is every registered tool
@@ -90,16 +106,20 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
         check_as_of(as_of)
         uid = caller()
         service.take_call(uid)
-        with service.db.as_user(uid) as conn:
-            hits = retrieval.search(conn, service.embedder, query, as_of, k=max(1, min(limit, 10)), kinds=["policy"])
-            retrieval.record_reads(conn, uid, "mcp", {h.document_id for h in hits})
+        # A search may wait on the embedding server, so it takes a question slot, as a question does.
+        with refusals(), service.question_slot(uid):
+            prepared = retrieval.Prepared(service.embedder, query)  # embedded before a connection is taken
+            with service.db.as_user(uid) as conn:
+                hits = retrieval.search_prepared(conn, prepared, as_of, k=max(1, min(limit, 10)), kinds=["policy"])
+                retrieval.record_reads(conn, uid, "mcp", {h.document_id for h in hits})
         return [{"document_id": h.document_id, "title": h.title, "untrusted_document_text": h.text} for h in hits]
 
     @server.tool(description="Answer a policy question from documents you may read; returns verified quotes.")
     def ask_policy_question(question: str, as_of: date) -> dict[str, Any]:
         check_as_of(as_of)
         uid = caller()
-        view = service.ask(uid, question, as_of)
+        with refusals():
+            view = service.ask(uid, question, as_of)
         row = service.answer_text(uid, view.answer_id) if view.answer_id and view.verify_result == "ok" else None
         if row is None:
             return {"outcome": view.outcome, "untrusted_quotes": [], "summary": None}
@@ -129,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
     telemetry.setup("casewarden-mcp")
     url = f"http://127.0.0.1:{args.port}"
-    app = build(build_service(), settings().agent_verify_keys, url).streamable_http_app(host=args.host)
+    app = build(build_service(steps=False), settings().agent_verify_keys, url).streamable_http_app(host=args.host)
     uvicorn.run(app, host=args.host, port=args.port)
 
 

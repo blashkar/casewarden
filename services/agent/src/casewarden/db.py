@@ -42,6 +42,30 @@ CLIENT_LIMITS: dict[str, int] = {
 }
 
 
+# How long a request waits for a pooled connection before it is answered 503 pool_exhausted. Pools are sized so that
+# this is never reached (see pool_size); it bounds the wait if they are not.
+POOL_WAIT_SECONDS = 10.0
+
+
+def pool_size(question_workers: int, step_workers: int, spare: int) -> int:
+    """Connections a pool needs: one for each question and each step that can be under way at once, each of which
+    holds at most one connection of each pool at a time, plus `spare` for everything else (status reads, handoffs,
+    session checks), so that work never waits behind questions and steps."""
+    return question_workers + step_workers + spare
+
+
+def check_capacity(question_workers: int, step_workers: int, pools: dict[str, int]) -> None:
+    """Fail at start-up if any pool (by name: its max size) could be filled by questions and steps alone, leaving
+    nothing for the requests that must stay fast while they run."""
+    for name, size in pools.items():
+        if size <= question_workers + step_workers:
+            raise ValueError(
+                f"the {name} pool holds {size} connections, but CW_QUESTION_WORKERS={question_workers} and "
+                f"CW_STEP_WORKERS={step_workers} can hold {question_workers + step_workers} of them at once; "
+                f"it needs at least {question_workers + step_workers + 1} (set CW_DB_SPARE_CONNECTIONS to 1 or more)"
+            )
+
+
 def run_lock_key(run_id: UUID | str) -> int:
     """The advisory-lock key of a run: the first eight bytes of its id, as a signed 64-bit integer."""
     return int.from_bytes(UUID(str(run_id)).bytes[:8], "big", signed=True)
@@ -67,11 +91,12 @@ class RunLock:
 
 
 class Database:
-    def __init__(self, dsn: str, min_size: int = 1, max_size: int = 8):
+    def __init__(self, dsn: str, min_size: int = 1, max_size: int = 8, wait: float = POOL_WAIT_SECONDS):
         self.pool: ConnectionPool[psycopg.Connection[DictRow]] = ConnectionPool(
             dsn,
             min_size=min_size,
             max_size=max_size,
+            timeout=wait,
             open=True,
             kwargs={"row_factory": dict_row, "autocommit": False, **CLIENT_LIMITS},
             reset=_reset,
@@ -84,6 +109,7 @@ class Database:
             dsn,
             min_size=0,
             max_size=max_size,
+            timeout=wait,
             open=True,
             kwargs={"row_factory": dict_row, "autocommit": True, **CLIENT_LIMITS},
             reset=_release_locks,

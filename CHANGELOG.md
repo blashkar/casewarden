@@ -65,6 +65,18 @@ the database schema or a retrieval config's hash.
   front end waits that long plus a margin, so it waits out any step still within its budget; if a wait still runs
   out, the page says the run is still working, never that it was refused (ADR-0009).
 
+### Fixed
+
+- **Slow questions no longer hold up other users.** Each process answers at most `CW_QUESTION_WORKERS` (default 4,
+  and at least 2) questions at once, over the API and over MCP (searches included); one more answers `503
+  at_capacity` with nothing recorded, and the ask form says so. One user may have at most `CW_QUESTIONS_PER_USER`
+  under way (by default half the slots, at least 1), so another user still finds a slot; beyond it `429
+  own_questions_under_way`. Every connection pool is sized for all questions and steps at once plus
+  `CW_DB_SPARE_CONNECTIONS` (default 4), and the service refuses to start if a bound is out of range or a pool is too
+  small, so status reads, handoffs and session checks stay fast under full load. Queries are embedded before a
+  connection is taken. A request that still finds no connection answers `503 pool_exhausted`, never `500`, and the
+  pages ask the user to reload to see what was saved (ADR-0009).
+
 ## [0.2.0] - 2026-12-17
 
 Fixes to letters, run recovery and the dispatcher, with the database enforcing more of each rule itself.

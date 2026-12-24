@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { agent, AgentError } from "@/lib/agent";
 import { casePath, runPath, uuidOrThrow } from "@/lib/ids";
-import { COMPLAINT_TYPES, RUN_STATUS } from "@/lib/labels";
+import { COMPLAINT_TYPES, OVERLOADED, RUN_STATUS } from "@/lib/labels";
 import { currentUser } from "@/lib/session";
 import type { CaseDetail, Draft, Facts, RunStatus } from "@/lib/types";
 import { Complaint } from "../../complaint";
@@ -81,7 +81,10 @@ export default async function Run({
       {refused === "already_decided" && (
         <section>You have already decided on this draft; that decision stands. Nothing was changed.</section>
       )}
-      {refused && !WORKING.has(refused) && !["at_capacity", "already_decided", "rate_limited"].includes(refused) && (
+      {refused === "pool_exhausted" && <section>{OVERLOADED}</section>}
+      {refused &&
+        !WORKING.has(refused) &&
+        !["at_capacity", "already_decided", "rate_limited", "pool_exhausted"].includes(refused) && (
         <section className="bad">Refused by the database: {refused}</section>
       )}
       {retryable && (
