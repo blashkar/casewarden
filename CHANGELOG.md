@@ -65,6 +65,14 @@ the database schema or a retrieval config's hash.
   front end waits that long plus a margin, so it waits out any step still within its budget; if a wait still runs
   out, the page says the run is still working, never that it was refused (ADR-0009).
 
+### Fixed
+
+- **An answer's read audit covers every document the model was given.** The model's summary may repeat text from
+  any document in its context, cited or not, so returning an answer (API or MCP) writes a `read` row for each of
+  them. They are stored as `answers.context_document_ids` (migration 016), apart from the cited sources the page
+  names, and an answer is readable only while its asker can read them all. An abstention is returned without the
+  model's text (`summary` is `null`) and reads nothing.
+
 ## [0.2.0] - 2026-12-17
 
 Fixes to letters, run recovery and the dispatcher, with the database enforcing more of each rule itself.

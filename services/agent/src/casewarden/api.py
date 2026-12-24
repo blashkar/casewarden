@@ -246,7 +246,7 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
         answer = service.answer_text(uid, v.answer_id) if v.answer_id and v.verify_result == "ok" else None
         if answer is not None:
             with service.db.as_user(uid) as conn:
-                retrieval.record_reads(conn, uid, "api", {str(d) for d in answer["source_document_ids"]})
+                retrieval.record_reads(conn, uid, "api", retrieval.answer_reads(answer))
         return out.QuestionView(**view(v).model_dump(), answer=_answer(service, uid, answer))
 
     # The actions that start a step answer 202: their own writes are committed, and the step runs in the background
@@ -343,7 +343,7 @@ def _answer(service: Service, uid: str, row: dict[str, Any] | None) -> out.Answe
         abstained=row["abstained"],
         quotes=[c["quote"] for c in row["claims"]],
         sources=sources,
-        summary=row["body"],
+        summary=None if row["abstained"] else row["body"],  # an abstention returns no model text
         summary_verified=False,
     )
 

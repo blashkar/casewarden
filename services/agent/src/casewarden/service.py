@@ -571,9 +571,12 @@ class Service:
             return self._invoke(user_id, run, self._first_step(user_id, run))
 
     def answer_text(self, user_id: str, answer_id: str) -> dict[str, Any] | None:
+        """The stored answer, as its asker may read it. Callers that return it audit `answer_reads(row)`."""
         with self.db.as_user(user_id) as conn:
             return conn.execute(
-                "SELECT abstained, body, claims, source_document_ids FROM app.answers WHERE id = %s", (answer_id,)
+                """SELECT abstained, body, claims, source_document_ids, context_document_ids
+                   FROM app.answers WHERE id = %s""",
+                (answer_id,),
             ).fetchone()
 
     # ---- complaints -----------------------------------------------------------------------------------------
