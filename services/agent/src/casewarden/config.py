@@ -75,7 +75,10 @@ class Settings:
     question_workers: int = field(default_factory=lambda: int(_env("CW_QUESTION_WORKERS", "4")))
     # How many of one user's questions are answered at once; below CW_QUESTION_WORKERS, so one user cannot take
     # every slot. One more answers 429 own_questions_under_way before it writes anything.
-    questions_per_user: int = field(default_factory=lambda: int(_env("CW_QUESTIONS_PER_USER", "2")))
+    # Unset or empty: half the question slots, rounded down, and at least 1 (2 for the default 4).
+    questions_per_user_setting: int | None = field(
+        default_factory=lambda: int(v) if (v := _env("CW_QUESTIONS_PER_USER", "")) else None
+    )
     # Connections each pool keeps beyond one per question and step, for status reads, handoffs and session checks.
     spare_connections: int = field(default_factory=lambda: int(_env("CW_DB_SPARE_CONNECTIONS", "4")))
     # Model-calling actions each user may make per window, across the API and the MCP server (docs/adr/0010).
@@ -86,11 +89,22 @@ class Settings:
     session_idle_minutes: int = field(default_factory=lambda: int(_env("CW_SESSION_IDLE_MINUTES", "30")))
     session_hours: int = field(default_factory=lambda: int(_env("CW_SESSION_HOURS", "8")))
 
+    @property
+    def questions_per_user(self) -> int:
+        """One user's share of the question slots: CW_QUESTIONS_PER_USER, or half the slots, and at least 1."""
+        if self.questions_per_user_setting is not None:
+            return self.questions_per_user_setting
+        return max(1, self.question_workers // 2)
+
     def check_bounds(self, steps: bool = True) -> None:
-        """The deployed service's bounds (docs/adr/0009): each at least 1, since 0 would mean no bound at all, and
-        one user's questions below the total. Raises ValueError naming the setting."""
+        """The deployed service's bounds (docs/adr/0009). Raises ValueError naming the setting and why: 0 would mean
+        no bound at all, and one user's share must leave a question slot for someone else."""
+        if self.question_workers < 2:
+            raise ValueError(
+                f"CW_QUESTION_WORKERS must be 2 or more, not {self.question_workers}: one user's share of the "
+                "question slots has to leave a slot for someone else"
+            )
         bounds = {
-            "CW_QUESTION_WORKERS": self.question_workers,
             "CW_QUESTIONS_PER_USER": self.questions_per_user,
             "CW_DB_SPARE_CONNECTIONS": self.spare_connections,
         }

@@ -207,11 +207,9 @@ def test_one_users_share_must_be_below_the_total(sized):
 @pytest.mark.parametrize(
     ("setting", "value"),
     [
-        ("CW_QUESTION_WORKERS", "0"),
         ("CW_STEP_WORKERS", "0"),
         ("CW_QUESTIONS_PER_USER", "0"),
         ("CW_DB_SPARE_CONNECTIONS", "0"),
-        ("CW_QUESTION_WORKERS", "-1"),
         ("CW_STEP_WORKERS", "-1"),
     ],
 )
@@ -222,10 +220,31 @@ def test_the_deployed_service_refuses_a_bound_below_one(monkeypatch, setting, va
         Settings().check_bounds()
 
 
-def test_the_deployed_service_refuses_a_share_as_large_as_the_total(monkeypatch):
+@pytest.mark.parametrize("value", ["1", "0", "-1"])
+def test_the_deployed_service_needs_two_question_slots_or_more(monkeypatch, value):
+    monkeypatch.setenv("CW_QUESTION_WORKERS", value)
+    with pytest.raises(ValueError, match=rf"^CW_QUESTION_WORKERS must be 2 or more, not {value}: one user's share"):
+        Settings().check_bounds()
+
+
+@pytest.mark.parametrize(("workers", "share"), [("2", 1), ("3", 1), ("4", 2), ("6", 3)])
+def test_an_unset_share_is_half_the_question_slots(monkeypatch, workers, share):
+    monkeypatch.setenv("CW_QUESTION_WORKERS", workers)
+    for unset in (None, ""):  # absent, or empty as compose passes it
+        if unset is None:
+            monkeypatch.delenv("CW_QUESTIONS_PER_USER", raising=False)
+        else:
+            monkeypatch.setenv("CW_QUESTIONS_PER_USER", unset)
+        settings_ = Settings()
+        settings_.check_bounds()
+        assert settings_.questions_per_user == share
+
+
+@pytest.mark.parametrize("share", ["3", "4"])
+def test_the_deployed_service_refuses_a_share_at_or_above_the_total(monkeypatch, share):
     monkeypatch.setenv("CW_QUESTION_WORKERS", "3")
-    monkeypatch.setenv("CW_QUESTIONS_PER_USER", "3")
-    with pytest.raises(ValueError, match="CW_QUESTIONS_PER_USER=3 must be below CW_QUESTION_WORKERS=3"):
+    monkeypatch.setenv("CW_QUESTIONS_PER_USER", share)
+    with pytest.raises(ValueError, match=f"CW_QUESTIONS_PER_USER={share} must be below CW_QUESTION_WORKERS=3"):
         Settings().check_bounds()
     monkeypatch.setenv("CW_QUESTIONS_PER_USER", "2")
     Settings().check_bounds()
@@ -243,7 +262,7 @@ def test_build_service_checks_the_bounds_before_opening_a_pool(monkeypatch):
     monkeypatch.setenv("CW_QUESTION_WORKERS", "0")
     monkeypatch.setattr(api, "settings", Settings)
     monkeypatch.setattr(api, "Database", lambda *a, **k: pytest.fail("a pool was opened"))
-    with pytest.raises(ValueError, match="CW_QUESTION_WORKERS must be 1 or more, not 0"):
+    with pytest.raises(ValueError, match="CW_QUESTION_WORKERS must be 2 or more, not 0"):
         api.build_service()
 
 

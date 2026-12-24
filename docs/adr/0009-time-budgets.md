@@ -48,13 +48,15 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   question answers `503 at_capacity` with `Retry-After`, recording nothing, and the MCP tool raises a tool error
   that begins `at_capacity`. The slot is freed on every path, a model error or a busy lock included. An MCP
   `search_policies` call takes a slot too, since it may wait on the embedding server holding a request thread.
-- **One user cannot take every slot.** At most `CW_QUESTIONS_PER_USER` (default 2, below `CW_QUESTION_WORKERS`)
-  of one user's questions and searches are under way at once per process; one more answers `429
+- **One user cannot take every slot.** At most `CW_QUESTIONS_PER_USER` of one user's questions and searches are
+  under way at once per process: unset, half of `CW_QUESTION_WORKERS` rounded down and at least 1 (2 for the
+  default 4); set, it must be below `CW_QUESTION_WORKERS`; one more answers `429
   own_questions_under_way` with `Retry-After`, or a tool error beginning with that code, recording nothing. It is
   checked before the shared slots, so a refused question takes none. Another user still finds a slot.
-- **Every bound is at least 1.** The deployed services refuse to start if `CW_QUESTION_WORKERS`,
-  `CW_QUESTIONS_PER_USER`, `CW_DB_SPARE_CONNECTIONS` or (on the API) `CW_STEP_WORKERS` is below 1, or if the
-  per-user share is not below the total, naming the setting: 0 would mean no bound at all.
+- **Every bound is checked at start-up.** The deployed services refuse to start, naming the setting and why, if
+  `CW_QUESTION_WORKERS` is below 2 (one user's share has to leave a slot for someone else), if
+  `CW_QUESTIONS_PER_USER`, `CW_DB_SPARE_CONNECTIONS` or (on the API) `CW_STEP_WORKERS` is below 1 (0 would mean no
+  bound at all), or if the per-user share is not below the total.
 - **Pools are sized from the bounds.** Every question and step holds at most one connection of each pool (the
   database, the run locks, the checkpoints) at a time, so each pool has `CW_QUESTION_WORKERS + CW_STEP_WORKERS +
   CW_DB_SPARE_CONNECTIONS` (default 4) connections, and the service refuses to start, naming the settings and the
@@ -97,6 +99,7 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   and worker held by a slow model, more questions are refused at once with nothing recorded, and another user's
   status read, handoff and session check still answer within two seconds; a user at their share is refused with
   nothing recorded while another user's question is answered; MCP searches share the slots and the share; a bound
-  below 1, or a share as large as the total, fails at start-up by name; a failed question frees its slot; no query
-  is embedded while a connection is held; an MCP question at capacity is a tool error; a pool too small for the
-  bounds fails at start-up; a request that finds no connection answers `503 pool_exhausted`.
+  below its minimum, or a share as large as the total, fails at start-up by name; an unset share is half the slots;
+  a failed question frees its slot; no query is embedded while a connection is held; an MCP question at capacity is
+  a tool error; a pool too small for the bounds fails at start-up; a request that finds no connection answers `503
+  pool_exhausted`.
