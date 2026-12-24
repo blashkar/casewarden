@@ -95,6 +95,10 @@ class UnknownUser(Exception):
     """The token's subject is not a user the database knows."""
 
 
+class QuestionsUnderWay(Exception):
+    """The user already has as many questions being answered as one user may; raised before anything is written."""
+
+
 class RateLimited(Exception):
     """The user has made their calls for this window; nothing was read or written but the count."""
 
@@ -205,6 +209,7 @@ class Service:
         step_budget: float = STEP_BUDGET_SECONDS,
         step_workers: int = 0,
         question_workers: int = 0,
+        questions_per_user: int = 0,
         rate_limit: RateLimit | None = None,
         sessions: SessionPolicy = SessionPolicy(),
     ):
@@ -212,8 +217,9 @@ class Service:
         retrying) run in the background on at most that many threads, and the action returns as soon as its own
         writes are committed. Without, they run in the caller's thread, as in tests. With `question_workers`, at most
         that many questions are answered at once, and one more is refused before it writes anything (a question runs
-        in its request, so it holds a request thread as well). Each pool must have room for every question and step
-        at once and more besides, or this raises ValueError naming the settings."""
+        in its request, so it holds a request thread as well). With `questions_per_user`, one user's questions under
+        way are bounded too, below `question_workers`, so one user cannot take every slot. Each pool must have room
+        for every question and step at once and more besides, or this raises ValueError naming the settings."""
         self.db, self.model, self.embedder, self.fault = db, model, embedder, fault
         self.readiness = Readiness(db, checkpointer, embedder.name)
         self.step_budget = step_budget
@@ -222,6 +228,14 @@ class Service:
         self._pool = ThreadPoolExecutor(step_workers, thread_name_prefix="casewarden-step") if step_workers else None
         self._slots = threading.BoundedSemaphore(step_workers) if step_workers else None
         self._questions = threading.BoundedSemaphore(question_workers) if question_workers else None
+        if questions_per_user and question_workers and questions_per_user >= question_workers:
+            raise ValueError(
+                f"CW_QUESTIONS_PER_USER={questions_per_user} must be below CW_QUESTION_WORKERS={question_workers}, "
+                "so that one user cannot take every question slot"
+            )
+        self._per_user = questions_per_user
+        self._asking: dict[str, int] = {}  # questions under way in this process, by user
+        self._asking_lock = threading.Lock()
         if question_workers or step_workers:
             pools = {"database": db.pool.max_size, "run lock": db.locks.max_size}
             if isinstance(pool := getattr(checkpointer, "conn", None), ConnectionPool):
@@ -315,17 +329,24 @@ class Service:
         return self._slots
 
     @contextmanager
-    def _question_slot(self) -> Iterator[None]:
-        """One of the slots for questions answered at once, or AtCapacity without waiting. Freed on every path."""
-        if self._questions is None:
-            yield
-            return
-        if not self._questions.acquire(blocking=False):
-            raise AtCapacity()
+    def question_slot(self, user_id: str) -> Iterator[None]:
+        """A slot for one more of `user_id`'s questions, without waiting: QuestionsUnderWay if they already have as
+        many under way as one user may, AtCapacity if every slot is taken. Freed on every path."""
+        with self._asking_lock:
+            if self._per_user and self._asking.get(user_id, 0) >= self._per_user:
+                raise QuestionsUnderWay()
+            if self._questions is not None and not self._questions.acquire(blocking=False):
+                raise AtCapacity()
+            self._asking[user_id] = self._asking.get(user_id, 0) + 1
         try:
             yield
         finally:
-            self._questions.release()
+            with self._asking_lock:
+                left = self._asking.pop(user_id) - 1
+                if left:
+                    self._asking[user_id] = left
+            if self._questions is not None:
+                self._questions.release()
 
     @contextmanager
     def _owning(self, background: bool) -> Iterator[_Step]:
@@ -580,7 +601,7 @@ class Service:
         self, user_id: str, question: str, as_of: date, workflow: Literal["policy_qa", "policy_qa_agent"] = "policy_qa"
     ) -> RunView:
         self.take_call(user_id)
-        with self._question_slot():  # before anything is written: a full service records nothing
+        with self.question_slot(user_id):  # before anything is written: a full service records nothing
             run_id, question_id = str(uuid4()), str(uuid4())
             with self.db.as_user(user_id) as conn:
                 conn.execute(

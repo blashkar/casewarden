@@ -46,7 +46,15 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   connection until it is answered, so at most `CW_QUESTION_WORKERS` (default 4) are answered at once per process.
   A slot is taken after the rate limit is checked and before anything is written, without waiting; one more
   question answers `503 at_capacity` with `Retry-After`, recording nothing, and the MCP tool raises a tool error
-  that begins `at_capacity`. The slot is freed on every path, a model error or a busy lock included.
+  that begins `at_capacity`. The slot is freed on every path, a model error or a busy lock included. An MCP
+  `search_policies` call takes a slot too, since it may wait on the embedding server holding a request thread.
+- **One user cannot take every slot.** At most `CW_QUESTIONS_PER_USER` (default 2, below `CW_QUESTION_WORKERS`)
+  of one user's questions and searches are under way at once per process; one more answers `429
+  own_questions_under_way` with `Retry-After`, or a tool error beginning with that code, recording nothing. It is
+  checked before the shared slots, so a refused question takes none. Another user still finds a slot.
+- **Every bound is at least 1.** The deployed services refuse to start if `CW_QUESTION_WORKERS`,
+  `CW_QUESTIONS_PER_USER`, `CW_DB_SPARE_CONNECTIONS` or (on the API) `CW_STEP_WORKERS` is below 1, or if the
+  per-user share is not below the total, naming the setting: 0 would mean no bound at all.
 - **Pools are sized from the bounds.** Every question and step holds at most one connection of each pool (the
   database, the run locks, the checkpoints) at a time, so each pool has `CW_QUESTION_WORKERS + CW_STEP_WORKERS +
   CW_DB_SPARE_CONNECTIONS` (default 4) connections, and the service refuses to start, naming the settings and the
@@ -55,7 +63,7 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   check, and with it every page) from waiting behind them. A query is rewritten and embedded before a connection is
   taken, so a slow embedding server holds no connection. A request that still finds no connection within 10 seconds
   answers `503 pool_exhausted`: unlike `at_capacity`, an earlier write of that request may have been committed, so
-  a client reads before it retries.
+  a client reads before it retries, and the web pages ask the user to reload rather than say nothing changed.
 - **The bounds are per process.** The API and the MCP server are separate processes, each with its own question
   slots; the MCP server runs no background steps. With the defaults, at most 8 questions and 4 steps are under way
   at once, and the two processes open at most 36 + 24 = 60 connections to Postgres between them, within its default
@@ -87,6 +95,8 @@ the step ends (ADR-0003), answers `run_busy` to anything they try.
   run lock are released when taking the lock fails or the executor refuses the step; a call that could not end before
   the deadline is not started; the budget defaults agree; the browser flows pass unchanged. With every question slot
   and worker held by a slow model, more questions are refused at once with nothing recorded, and another user's
-  status read, handoff and session check still answer within two seconds; a failed question frees its slot; no query
+  status read, handoff and session check still answer within two seconds; a user at their share is refused with
+  nothing recorded while another user's question is answered; MCP searches share the slots and the share; a bound
+  below 1, or a share as large as the total, fails at start-up by name; a failed question frees its slot; no query
   is embedded while a connection is held; an MCP question at capacity is a tool error; a pool too small for the
   bounds fails at start-up; a request that finds no connection answers `503 pool_exhausted`.

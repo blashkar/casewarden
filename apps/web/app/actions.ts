@@ -102,6 +102,7 @@ export async function startComplaint(form: FormData): Promise<void> {
     }
     if (e instanceof AgentError && e.detail === "at_capacity") redirect(`/cases/${caseId}?busy=1`);
     if (e instanceof AgentError && e.detail === "rate_limited") redirect(`/cases/${caseId}?limited=1`);
+    if (e instanceof AgentError && e.detail === "pool_exhausted") redirect(`/cases/${caseId}?overloaded=1`);
     throw e;
   }
   redirect(`/runs/${uuidOrThrow(run.run_id)}`);

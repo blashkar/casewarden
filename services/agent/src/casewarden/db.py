@@ -91,12 +91,12 @@ class RunLock:
 
 
 class Database:
-    def __init__(self, dsn: str, min_size: int = 1, max_size: int = 8):
+    def __init__(self, dsn: str, min_size: int = 1, max_size: int = 8, wait: float = POOL_WAIT_SECONDS):
         self.pool: ConnectionPool[psycopg.Connection[DictRow]] = ConnectionPool(
             dsn,
             min_size=min_size,
             max_size=max_size,
-            timeout=POOL_WAIT_SECONDS,
+            timeout=wait,
             open=True,
             kwargs={"row_factory": dict_row, "autocommit": False, **CLIENT_LIMITS},
             reset=_reset,
@@ -109,7 +109,7 @@ class Database:
             dsn,
             min_size=0,
             max_size=max_size,
-            timeout=POOL_WAIT_SECONDS,
+            timeout=wait,
             open=True,
             kwargs={"row_factory": dict_row, "autocommit": True, **CLIENT_LIMITS},
             reset=_release_locks,

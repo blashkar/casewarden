@@ -33,6 +33,7 @@ from .service import (
     AlreadyDecided,
     AtCapacity,
     NotFound,
+    QuestionsUnderWay,
     RateLimit,
     RateLimited,
     RunBusy,
@@ -185,6 +186,11 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
     def at_capacity(_: Request, __: AtCapacity) -> JSONResponse:
         # Nothing was written; the same request can simply be sent again.
         return JSONResponse({"detail": "at_capacity"}, 503, headers={"Retry-After": "5"})
+
+    @app.exception_handler(QuestionsUnderWay)
+    def own_questions(_: Request, __: QuestionsUnderWay) -> JSONResponse:
+        # The asker's own questions fill their share; nothing was written, and a slot frees as soon as one ends.
+        return JSONResponse({"detail": "own_questions_under_way"}, 429, headers={"Retry-After": "5"})
 
     @app.exception_handler(PoolTimeout)
     def pool_exhausted(_: Request, __: PoolTimeout) -> JSONResponse:
@@ -383,6 +389,7 @@ def build_service(steps: bool = True) -> Service:
     else. A failure at start-up (the embedder, the checkpoint tables, anything) closes every pool opened so far, so
     the process exits at once instead of waiting on their worker threads."""
     s = settings()
+    s.check_bounds(steps)
     step_workers = s.step_workers if steps else 0
     size = pool_size(s.question_workers, step_workers, s.spare_connections)
     db = Database(s.dsn("cw_app"), max_size=size)
@@ -399,6 +406,7 @@ def build_service(steps: bool = True) -> Service:
             step_budget=s.step_budget,
             step_workers=step_workers,
             question_workers=s.question_workers,
+            questions_per_user=s.questions_per_user,
             rate_limit=RateLimit(s.rate_limit, s.rate_window_seconds),
             sessions=SessionPolicy(s.session_idle_minutes * 60, s.session_hours * 3600),
         )

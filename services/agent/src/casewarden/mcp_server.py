@@ -8,6 +8,8 @@ runs as the token's subject under row-level security, exactly as the API does.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from typing import Any
 
@@ -21,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import retrieval, telemetry
-from .service import AtCapacity, Service
+from .service import AtCapacity, QuestionsUnderWay, Service
 from .tokens import AUDIENCE, TokenError, VerifyKeys, verify
 
 
@@ -53,6 +55,19 @@ def caller() -> str:
     if token is None or not token.subject:
         raise PermissionError("unauthenticated")
     return token.subject
+
+
+@contextmanager
+def refusals() -> Iterator[None]:
+    """A refusal for capacity as a tool error whose text begins with its code. Nothing was recorded either way."""
+    try:
+        yield
+    except QuestionsUnderWay as e:
+        raise ToolError(
+            "own_questions_under_way: your other questions are still being answered; ask once one has finished"
+        ) from e
+    except AtCapacity as e:
+        raise ToolError("at_capacity: this server is answering all the questions it can; ask again shortly") from e
 
 
 TOOLS = ("search_policies", "ask_policy_question")  # tests/test_mcp.py checks this is every registered tool
@@ -91,21 +106,20 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
         check_as_of(as_of)
         uid = caller()
         service.take_call(uid)
-        prepared = retrieval.Prepared(service.embedder, query)  # embedded before a connection is taken
-        with service.db.as_user(uid) as conn:
-            hits = retrieval.search_prepared(conn, prepared, as_of, k=max(1, min(limit, 10)), kinds=["policy"])
-            retrieval.record_reads(conn, uid, "mcp", {h.document_id for h in hits})
+        # A search may wait on the embedding server, so it takes a question slot, as a question does.
+        with refusals(), service.question_slot(uid):
+            prepared = retrieval.Prepared(service.embedder, query)  # embedded before a connection is taken
+            with service.db.as_user(uid) as conn:
+                hits = retrieval.search_prepared(conn, prepared, as_of, k=max(1, min(limit, 10)), kinds=["policy"])
+                retrieval.record_reads(conn, uid, "mcp", {h.document_id for h in hits})
         return [{"document_id": h.document_id, "title": h.title, "untrusted_document_text": h.text} for h in hits]
 
     @server.tool(description="Answer a policy question from documents you may read; returns verified quotes.")
     def ask_policy_question(question: str, as_of: date) -> dict[str, Any]:
         check_as_of(as_of)
         uid = caller()
-        try:
+        with refusals():
             view = service.ask(uid, question, as_of)
-        except AtCapacity as e:
-            # Nothing was recorded; the same question can be asked again in a few seconds.
-            raise ToolError("at_capacity: this server is answering all the questions it can; ask again shortly") from e
         row = service.answer_text(uid, view.answer_id) if view.answer_id and view.verify_result == "ok" else None
         if row is None:
             return {"outcome": view.outcome, "untrusted_quotes": [], "summary": None}

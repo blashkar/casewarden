@@ -73,6 +73,9 @@ class Settings:
     # How many questions one process answers at once; each holds its request until answered, so one more is refused
     # with 503 before it writes anything (docs/adr/0009).
     question_workers: int = field(default_factory=lambda: int(_env("CW_QUESTION_WORKERS", "4")))
+    # How many of one user's questions are answered at once; below CW_QUESTION_WORKERS, so one user cannot take
+    # every slot. One more answers 429 own_questions_under_way before it writes anything.
+    questions_per_user: int = field(default_factory=lambda: int(_env("CW_QUESTIONS_PER_USER", "2")))
     # Connections each pool keeps beyond one per question and step, for status reads, handoffs and session checks.
     spare_connections: int = field(default_factory=lambda: int(_env("CW_DB_SPARE_CONNECTIONS", "4")))
     # Model-calling actions each user may make per window, across the API and the MCP server (docs/adr/0010).
@@ -82,6 +85,25 @@ class Settings:
     # Browser sessions end after this long without use, and after the lifetime whatever their use (docs/adr/0014).
     session_idle_minutes: int = field(default_factory=lambda: int(_env("CW_SESSION_IDLE_MINUTES", "30")))
     session_hours: int = field(default_factory=lambda: int(_env("CW_SESSION_HOURS", "8")))
+
+    def check_bounds(self, steps: bool = True) -> None:
+        """The deployed service's bounds (docs/adr/0009): each at least 1, since 0 would mean no bound at all, and
+        one user's questions below the total. Raises ValueError naming the setting."""
+        bounds = {
+            "CW_QUESTION_WORKERS": self.question_workers,
+            "CW_QUESTIONS_PER_USER": self.questions_per_user,
+            "CW_DB_SPARE_CONNECTIONS": self.spare_connections,
+        }
+        if steps:
+            bounds["CW_STEP_WORKERS"] = self.step_workers
+        for name, value in bounds.items():
+            if value < 1:
+                raise ValueError(f"{name} must be 1 or more, not {value}")
+        if self.questions_per_user >= self.question_workers:
+            raise ValueError(
+                f"CW_QUESTIONS_PER_USER={self.questions_per_user} must be below "
+                f"CW_QUESTION_WORKERS={self.question_workers}, so that one user cannot take every question slot"
+            )
 
     def dsn(self, role: str) -> str:
         """Connection string for one of the database roles: postgres (admin), cw_app, cw_checkpoint, cw_dispatch."""

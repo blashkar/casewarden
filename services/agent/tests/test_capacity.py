@@ -18,7 +18,7 @@ from test_api import auth
 
 from casewarden.api import create_app
 from casewarden.checkpoints import postgres_checkpointer
-from casewarden.config import settings
+from casewarden.config import Settings, settings
 from casewarden.db import Database, check_capacity, pool_size
 from casewarden.embed import HashEmbedder
 from casewarden.models import FakeModel
@@ -86,7 +86,8 @@ def sized(seeded) -> Iterator[Database]:
     database.close()
 
 
-def service_for(db: Database, model, embedder=None) -> Service:
+def service_for(db: Database, model, embedder=None, per_user: int = 0) -> Service:
+    """Without `per_user`, one user may fill every question slot, so a single asker can saturate the service."""
     size = pool_size(QUESTIONS, STEPS, SPARE)
     return Service(
         db,
@@ -95,6 +96,7 @@ def service_for(db: Database, model, embedder=None) -> Service:
         postgres_checkpointer(settings().dsn("cw_checkpoint"), size),
         step_workers=STEPS,
         question_workers=QUESTIONS,
+        questions_per_user=per_user,
     )
 
 
@@ -162,6 +164,89 @@ def test_other_users_stay_fast_while_every_question_and_step_is_under_way(sized,
         model.release.set()
 
 
+def test_one_user_at_their_share_is_refused_and_another_user_is_still_answered(sized, fresh, users, admin):
+    model = HeldModel()
+    service = service_for(sized, model, per_user=QUESTIONS - 1)
+    client = TestClient(create_app(service, VERIFY))
+    sam, priya = users["sam"], users["priya"]
+    model.held.set()
+    try:
+        with ThreadPoolExecutor(QUESTIONS) as pool:
+            mine = [
+                pool.submit(client.post, "/questions", json=QUESTION, headers=auth(sam)) for _ in range(QUESTIONS - 1)
+            ]
+            for _ in mine:
+                assert model.waiting.acquire(timeout=10)  # Sam's share is under way, held in the model
+            before = questions(admin)
+
+            refused, seconds = timed(lambda: client.post("/questions", json=QUESTION, headers=auth(sam)))
+            assert (refused.status_code, refused.json()["detail"], seconds < FAST) == (
+                429,
+                "own_questions_under_way",
+                True,
+            )
+            assert refused.headers["Retry-After"] and questions(admin) == before  # nothing recorded
+
+            theirs = pool.submit(client.post, "/questions", json=QUESTION, headers=auth(priya))
+            assert model.waiting.acquire(timeout=10)  # Priya's question took the slot Sam could not
+            model.release.set()
+            assert theirs.result(timeout=30).status_code == 200
+            assert [f.result(timeout=30).status_code for f in mine] == [200] * (QUESTIONS - 1)
+    finally:
+        model.release.set()
+    # Every share and slot is back once the questions end.
+    assert service._asking == {} and service._questions is not None
+    assert service._questions._value == QUESTIONS  # type: ignore[attr-defined]
+
+
+def test_one_users_share_must_be_below_the_total(sized):
+    with pytest.raises(ValueError, match=r"CW_QUESTIONS_PER_USER=2 must be below CW_QUESTION_WORKERS=2"):
+        service_for(sized, FakeModel(), per_user=QUESTIONS)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("CW_QUESTION_WORKERS", "0"),
+        ("CW_STEP_WORKERS", "0"),
+        ("CW_QUESTIONS_PER_USER", "0"),
+        ("CW_DB_SPARE_CONNECTIONS", "0"),
+        ("CW_QUESTION_WORKERS", "-1"),
+        ("CW_STEP_WORKERS", "-1"),
+    ],
+)
+def test_the_deployed_service_refuses_a_bound_below_one(monkeypatch, setting, value):
+    """0 would mean no bound at all, and a negative value none that makes sense: either is refused by name."""
+    monkeypatch.setenv(setting, value)
+    with pytest.raises(ValueError, match=rf"^{setting} must be 1 or more, not {value}$"):
+        Settings().check_bounds()
+
+
+def test_the_deployed_service_refuses_a_share_as_large_as_the_total(monkeypatch):
+    monkeypatch.setenv("CW_QUESTION_WORKERS", "3")
+    monkeypatch.setenv("CW_QUESTIONS_PER_USER", "3")
+    with pytest.raises(ValueError, match="CW_QUESTIONS_PER_USER=3 must be below CW_QUESTION_WORKERS=3"):
+        Settings().check_bounds()
+    monkeypatch.setenv("CW_QUESTIONS_PER_USER", "2")
+    Settings().check_bounds()
+
+
+def test_the_mcp_server_needs_no_step_workers(monkeypatch):
+    """It runs no background steps, so it does not check that bound."""
+    monkeypatch.setenv("CW_STEP_WORKERS", "0")
+    Settings().check_bounds(steps=False)
+
+
+def test_build_service_checks_the_bounds_before_opening_a_pool(monkeypatch):
+    from casewarden import api
+
+    monkeypatch.setenv("CW_QUESTION_WORKERS", "0")
+    monkeypatch.setattr(api, "settings", Settings)
+    monkeypatch.setattr(api, "Database", lambda *a, **k: pytest.fail("a pool was opened"))
+    with pytest.raises(ValueError, match="CW_QUESTION_WORKERS must be 1 or more, not 0"):
+        api.build_service()
+
+
 def test_a_question_slot_is_freed_when_the_question_fails(sized, fresh, users):
     """A model error ends the question; the slot is free for the next one."""
 
@@ -196,21 +281,61 @@ def test_an_mcp_search_embeds_while_no_connection_is_held(sized, fresh, users):
     assert embedder.in_use and set(embedder.in_use) == {0}
 
 
-def test_an_mcp_question_at_capacity_is_a_clear_tool_error(sized, fresh, users):
+class HeldEmbedder(HashEmbedder):
+    """The hash embedder, whose queries wait while `held` is set, as a slow embedding server would."""
+
+    def __init__(self) -> None:
+        self.held, self.release, self.waiting = threading.Event(), threading.Event(), threading.Semaphore(0)
+
+    def query(self, text):
+        if self.held.is_set():
+            self.waiting.release()
+            assert self.release.wait(30)
+        return super().query(text)
+
+
+SEARCH = {"query": "overdraft fee", "as_of": "2026-05-01"}
+
+
+def refusal(server, user, tool, args) -> str:
+    """The code a refused MCP call begins its tool error with."""
+    from test_mcp import call_as
+
+    with pytest.raises(Exception) as e:
+        call_as(server, user, tool, args)
+    # The SDK wraps the tool's own error; the client sees its text, and the cause is the refusal.
+    assert e.value.__cause__ is not None and e.value.__cause__.__cause__ is not None
+    return str(e.value.__cause__).split(":")[0]
+
+
+def test_mcp_searches_share_the_question_slots_and_each_users_share(sized, fresh, users):
+    """A search may wait on the embedding server, holding an MCP request thread, so it is bounded as a question
+    is: by the user's share, then by the slots, refused at once with a coded tool error."""
     from test_mcp import call_as
 
     from casewarden.mcp_server import build
-    from casewarden.service import AtCapacity
 
-    service = service_for(sized, FakeModel())
+    embedder = HeldEmbedder()
+    service = service_for(sized, FakeModel(), embedder, per_user=QUESTIONS - 1)
     server = build(service, VERIFY)
-    assert service._questions is not None
-    for _ in range(QUESTIONS):
-        service._questions.acquire()  # every slot taken, as by questions under way
-    with pytest.raises(Exception) as e:
-        call_as(server, users["sam"], "ask_policy_question", {"question": QUESTION["question"], "as_of": "2026-05-01"})
-    # The SDK wraps the tool's own error; the client sees its text, and the cause is the refusal.
-    assert "at_capacity" in str(e.value) and isinstance(e.value.__cause__.__cause__, AtCapacity)
+    embedder.held.set()
+    try:
+        with ThreadPoolExecutor(QUESTIONS) as pool:
+            sams = pool.submit(call_as, server, users["sam"], "search_policies", SEARCH)
+            assert embedder.waiting.acquire(timeout=10)
+            assert refusal(server, users["sam"], "search_policies", SEARCH) == "own_questions_under_way"
+            assert refusal(server, users["sam"], "ask_policy_question", QUESTION) == "own_questions_under_way"
+            priyas = pool.submit(call_as, server, users["priya"], "search_policies", SEARCH)
+            assert embedder.waiting.acquire(timeout=10)  # every slot is now held
+            assert refusal(server, users["dana"], "search_policies", SEARCH) == "at_capacity"
+            assert refusal(server, users["dana"], "ask_policy_question", QUESTION) == "at_capacity"
+            embedder.release.set()
+            assert "untrusted_document_text" in str(sams.result(timeout=30))
+            assert "untrusted_document_text" in str(priyas.result(timeout=30))
+    finally:
+        embedder.release.set()
+    assert service._asking == {} and service._questions is not None
+    assert service._questions._value == QUESTIONS  # type: ignore[attr-defined]
 
 
 def test_a_pool_without_room_beyond_questions_and_steps_fails_at_start_up():
@@ -220,17 +345,15 @@ def test_a_pool_without_room_beyond_questions_and_steps_fails_at_start_up():
     assert pool_size(4, 4, 1) == 9
 
 
-def test_a_request_that_finds_no_connection_is_a_coded_503(users):
+def test_a_request_that_finds_no_connection_is_a_coded_503(seeded, users):
     """The safety net if pools are sized too small: never a 500, and a code apart from at_capacity, since by then
     the request may already have written."""
-    from psycopg_pool import PoolTimeout
-
-    class NoPool:
-        def as_user(self, *a, **k):
-            raise PoolTimeout("couldn't get a connection after 10.00 sec")
-
-    service = Service.__new__(Service)
-    service.db = NoPool()  # type: ignore[assignment]
-    client = TestClient(create_app(service, VERIFY))
-    r = client.get("/me", headers=auth(users["sam"]))
-    assert (r.status_code, r.json()["detail"]) == (503, "pool_exhausted") and r.headers["Retry-After"]
+    db = Database(settings().dsn("cw_app"), max_size=1, wait=0.2)
+    taken = db.pool.getconn()  # the pool's only connection, held elsewhere
+    try:
+        service = Service(db, FakeModel(), HashEmbedder(), postgres_checkpointer(settings().dsn("cw_checkpoint")))
+        r = TestClient(create_app(service, VERIFY)).get("/me", headers=auth(users["sam"]))
+        assert (r.status_code, r.json()["detail"]) == (503, "pool_exhausted") and r.headers["Retry-After"]
+    finally:
+        db.pool.putconn(taken)
+        db.close()
