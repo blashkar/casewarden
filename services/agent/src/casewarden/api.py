@@ -28,6 +28,7 @@ from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
 from .db import Database, pool_size
 from .embed import check_embedder, make_embedder
+from .limits import QUESTION_MAX, QUESTION_MIN
 from .models import make_model
 from .service import (
     AlreadyDecided,
@@ -75,7 +76,7 @@ def as_of_in_range(d: date) -> bool:
 
 
 class Question(BaseModel):
-    question: str = Field(min_length=3, max_length=2000)
+    question: str = Field(min_length=QUESTION_MIN, max_length=QUESTION_MAX)
     as_of: date
     mode: Literal["pipeline", "agent"] = "pipeline"
 
