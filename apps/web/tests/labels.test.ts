@@ -30,6 +30,9 @@ describe("labels", () => {
   it("names every letter status, and says a sent letter was not delivered", () => {
     expect(Object.keys(LETTER_STATUS).sort()).toEqual(["failed", "held", "queued", "sending", "sent"]);
     expect(LETTER_STATUS.sent).toMatch(/demo/);
+    // A letter that was not sent says what the user can do; nothing hands it to a person.
+    for (const status of ["held", "failed"]) expect(LETTER_STATUS[status]).toMatch(/Start a new reply/);
+    expect(Object.values(LETTER_STATUS).join(" ")).not.toMatch(/with a person/);
     expect([...LETTER_PENDING].sort()).toEqual(["queued", "sending"]);
   });
 });

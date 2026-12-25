@@ -246,7 +246,8 @@ with the fake model, and `make injection INJECTION_MODEL=ollama` with the local 
 
 The stored vectors record the embedding model that made them, and the API, the MCP server and evaluation runs
 refuse to start if it differs from `CW_EMBEDDER`; after changing the embedder, re-seed with `make reset` (or
-`docker compose run --rm setup` for the stack).
+`docker compose run --rm setup casewarden-seed` for the stack: starting the stack alone seeds only an empty
+database).
 
 Tokens last 60 seconds by design. A web front end mints one per request for its logged-in user; an MCP client
 should get a fresh token for each call rather than hold one. They are Ed25519-signed: the web server holds the

@@ -30,6 +30,28 @@ def test_the_demo_sender_writes_each_letter_once_per_key_and_says_it_was_not_del
     assert text.startswith("LOCAL DEMO - NOT DELIVERED") and text.endswith("Dear Ms. Chen, ...")
 
 
+def test_a_letter_whose_write_fails_part_way_is_not_taken_as_sent(tmp_path, monkeypatch):
+    """A disk that fills during the write leaves no file under the key, so the next send writes the whole letter."""
+    import errno
+
+    outbox, real_fsync, failed = tmp_path / "outbox", os.fsync, []
+
+    def full_disk_once(fd):
+        if not failed:
+            failed.append(fd)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_fsync(fd)
+
+    sender, key, case = dispatch.LocalDemoSender(outbox), str(uuid4()), str(uuid4())
+    monkeypatch.setattr(dispatch.os, "fsync", full_disk_once)
+    with pytest.raises(OSError):
+        sender.send(key, case, "Dear Ms. Chen, ...")
+    assert list(outbox.iterdir()) == []  # neither the key's file nor the partial write is left
+    sender.send(key, case, "Dear Ms. Chen, ...")
+    assert [f.name for f in outbox.iterdir()] == [f"{key}.txt"]
+    assert (outbox / f"{key}.txt").read_text().endswith("Dear Ms. Chen, ...")
+
+
 def test_the_demo_sender_refuses_a_key_that_is_not_an_id(tmp_path):
     with pytest.raises(ValueError):
         dispatch.LocalDemoSender(tmp_path).send("../escape", str(uuid4()), "body")

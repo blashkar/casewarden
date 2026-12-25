@@ -62,7 +62,9 @@ export default async function Run({
       ? `Stopped: a step could not finish (${run.stop_code ?? "unknown"})`
       : run.status === "needs_human" && run.outcome !== "needs_human"
         ? "Handed to a person"
-        : (STATUS[run.waiting_for ?? run.outcome ?? ""] ?? RUN_STATUS[run.status] ?? run.status);
+        : run.letter_status
+          ? (LETTER_STATUS[run.letter_status] ?? run.letter_status) // once approved, the status follows the letter
+          : (STATUS[run.waiting_for ?? run.outcome ?? ""] ?? RUN_STATUS[run.status] ?? run.status);
   // Between pauses with no step under way: stopped on an error, or running when its step's process ended.
   const retryable = (run.status === "stopped" || run.status === "running") && !run.waiting_for && !run.in_progress;
   return (
@@ -72,9 +74,6 @@ export default async function Run({
       <section>
         <h1>Complaint run</h1>
         <p data-testid="run-status" role="status">{status}</p>
-        {run.letter_status && (
-          <p data-testid="letter-status">Letter: {LETTER_STATUS[run.letter_status] ?? run.letter_status}</p>
-        )}
         {run.case_id && <a href={`/cases/${run.case_id}`}>Open the case</a>}
       </section>
       {refused && WORKING.has(refused) && <section>This run is still working; refresh in a moment.</section>}

@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -57,7 +59,9 @@ class FakeSender:
 
 class LocalDemoSender:
     """LOCAL DEMO ONLY: delivers nothing to anyone. Writes each letter to `<directory>/<idempotency key>.txt`, once
-    per key, as a provider that honours the key would deliver it once; a resend with the same key changes nothing."""
+    per key, as a provider that honours the key would deliver it once; a resend with the same key changes nothing.
+    The key's file appears only complete: the letter is written under a temporary name in the same directory and
+    then linked into place, which never replaces an existing file, so a write that fails part way is sent again."""
 
     name = "local-demo"
 
@@ -67,11 +71,21 @@ class LocalDemoSender:
 
     def send(self, idempotency_key: str, case_id: str, body: str) -> None:
         path = self.directory / f"{UUID(idempotency_key)}.txt"  # a UUID, so never a path of its own
+        if path.exists():
+            return  # sent before with this key
+        text = f"LOCAL DEMO - NOT DELIVERED\ncase {UUID(case_id)}\n\n{body}"
+        fd, tmp = tempfile.mkstemp(dir=self.directory, prefix=".sending-", suffix=".tmp")
         try:
-            with path.open("x", encoding="utf-8") as f:
-                f.write(f"LOCAL DEMO - NOT DELIVERED\ncase {UUID(case_id)}\n\n{body}")
-        except FileExistsError:
-            pass  # sent before with this key
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(tmp, path)  # atomic, and fails rather than replace a file another send completed
+            except FileExistsError:
+                pass  # sent meanwhile with this key
+        finally:
+            os.unlink(tmp)
 
 
 @dataclass

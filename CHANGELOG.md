@@ -13,8 +13,9 @@ the database schema or a retrieval config's hash.
   holding only the `cw_dispatch` password. It makes a pass every `CW_DISPATCH_INTERVAL_SECONDS` (default 5),
   finishes the pass under way before it stops, and is healthy while its passes reach the database. Its only sender
   is a local demo (`CW_SENDER=demo`, which it refuses to start without) that writes each letter to a file in the
-  container, once per idempotency key, and delivers nothing. The run page shows the letter's status (`letter_status`
-  on `GET /runs/{id}`) and follows it until it is sent, held or failed.
+  container, once per idempotency key and only complete, and delivers nothing; the service restarts after an
+  unexpected error. Once a letter is approved, the run page's status follows it (`letter_status` on
+  `GET /runs/{id}`) until it is sent, or says what to do when it was held or failed.
 
 - **Injected-letter study** (`make injection`): instructions planted in call notes and complaints, against both
   workflows, with the fake and the local model, reported as rates in the threat model, and a regression test for

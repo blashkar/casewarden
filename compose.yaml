@@ -111,6 +111,8 @@ services:
       timeout: 3s
       retries: 10
     stop_grace_period: 30s
+    # An unexpected error ends the process; it starts again rather than leave letters queued with nobody sending.
+    restart: unless-stopped
 
   mcp:
     <<: *agent

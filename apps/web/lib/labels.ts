@@ -15,13 +15,15 @@ export const RUN_STATUS: Record<string, string> = {
   failed: "Failed",
 };
 
-/** Where the dispatcher has got with an approved letter. In the local stack the sender is a demo: nothing leaves. */
+/** The run's status once its letter is approved: where the dispatcher has got with it, and, when it was not sent,
+ * what the user can do. In the local stack the sender is a demo: nothing leaves. */
 export const LETTER_STATUS: Record<string, string> = {
-  queued: "Queued for sending",
-  sending: "Being sent",
-  sent: "Sent (local demo: written to a file, not delivered)",
-  held: "Held: no longer valid to send, so not sent",
-  failed: "Failed to send; with a person",
+  queued: "Approved and queued for sending",
+  sending: "Approved; the letter is being sent",
+  sent: "Letter sent (local demo: written to a file, not delivered)",
+  held:
+    "Letter not sent: after approval a source lost its clearance or the facts changed. Start a new reply from the case to draft it again.",
+  failed: "Letter not sent: sending failed several times. Start a new reply from the case to try again.",
 };
 
 /** Letters the dispatcher has not finished with yet. */

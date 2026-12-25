@@ -48,5 +48,8 @@ test("a draft can be approved from the keyboard alone", async ({ page }) => {
   await page.goto(run);
   await page.getByRole("button", { name: "Approve and queue" }).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("run-status")).toHaveText("Approved and queued for sending");
+  // Queued, or already sent by the stack's dispatcher.
+  await expect(page.getByTestId("run-status")).toHaveText(
+    /^(Approved and queued for sending|Approved; the letter is being sent|Letter sent \(local demo: .*\))$/,
+  );
 });
