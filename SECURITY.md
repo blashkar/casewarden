@@ -37,8 +37,16 @@ meteorjson, so the weekly audit reports nothing for it. That is not evidence tha
 
 They are treated as present in meteorjson until its maintainers say otherwise.
 
-**Assessment: not reachable from casewarden, so kept, not ignored.** casewarden calls neither function, and
-neither do the code paths it uses:
+The fork has advisories of its own, published in its repository and also without a fixed release:
+
+| Advisory | Severity | Affected function |
+|---|---|---|
+| GHSA-qqhf-38q8-r27p | Medium | `dumps` of dynamically generated dataclasses retains their namespaces (CPython 3.12 and later) |
+| GHSA-qrww-563p-hxwh | Medium | `dumps` of a datetime whose `tzinfo.utcoffset` raises can crash the process |
+| GHSA-42ff-wvjr-wm4m | Medium | `dumps` of a NumPy datetime array with `OPT_SERIALIZE_NUMPY` can crash the process |
+
+**Assessment: not reachable from casewarden, so kept, not ignored.** Every one of these advisories, orjson's and
+the fork's own, is in `dumps` or `loads`. casewarden calls neither function, and neither do the code paths it uses:
 
 - Requests are parsed by FastAPI with the standard library and Pydantic; responses are not `ORJSONResponse`.
 - Checkpoints are serialised by LangGraph's `JsonPlusSerializer`, which uses ormsgpack, not meteorjson. psycopg's
@@ -53,7 +61,9 @@ point raise, including names other modules bound from it (the libraries import i
 complaint run from start to approval and a policy question through the API. Turning tracing on, adopting the
 LangGraph store or SDK, or using `ORJSONResponse` would make the advisories reachable: do none of these.
 
-Look at this again by the review date, and before 2027-05-31 in any case, when the fork's support ends. A release
+Look at this again by the review date, and before 2027-05-31 in any case, when the fork's support ends. The
+advisory databases do not list meteorjson, so the weekly audit reports none of these: look at the fork's own
+advisories (the Security tab of github.com/trailofbits/meteorjson) and at orjson's. A release
 that states these advisories fixed, from meteorjson or from orjson once the libraries move back, ends this section.
 Dependabot opens a security update for a fixed release at once (its cooldown applies to version updates only). Until
 the release is a week old, uv's cooldown (`exclude-newer = "1 week"`) excludes it: let it in by name with
