@@ -45,8 +45,12 @@ neither do the code paths it uses:
 `test_no_request_reaches_orjson` (`services/agent/tests/test_api.py`) pins this. It makes every orjson entry point
 raise, including names other modules bound from it, and drives a complaint run from start to approval and a policy
 question through the API. Turning tracing on, adopting the LangGraph store or SDK, or using `ORJSONResponse` would
-make the advisories reachable: do none of these until orjson is fixed. When a fixed release exists, Dependabot's
-weekly update takes it, and this section goes.
+make the advisories reachable: do none of these until orjson is fixed. When a fixed release exists, Dependabot
+opens a security update for it at once (its cooldown applies to version updates only). Until the release is a week
+old, uv's cooldown (`exclude-newer = "1 week"`) excludes it: let it in by name with
+`exclude-newer-package = { orjson = false }` in `services/agent/pyproject.toml`, adding an entry for each release
+the fix needs that is also newer than a week (a release of one package often needs new releases of its siblings),
+relock, and remove the entries once those releases are a week old. Then this section goes.
 
 ## Reporting a vulnerability
 
