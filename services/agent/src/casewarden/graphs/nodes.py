@@ -140,9 +140,12 @@ def retrieve(purpose: Purpose, as_of: Literal["question", "confirmed_event_date"
                 query = f"{c['confirmed_type'].replace('_', ' ')} policy. {c['body']}"
                 when = c["confirmed_event_date"]
                 result["facts_version"] = c["facts_version"]
-            # Letters are scoped to their own case (ADR-0006); staff questions see whatever RLS allows.
-            scope = state["case_id"] if as_of == "confirmed_event_date" else None
-            hits = retrieval.search(conn, runtime.context.embedder, query, when, k=k, case_id=scope)
+        # Embedded with no connection held, then searched in a transaction of its own, under the same identity.
+        prepared = retrieval.Prepared(runtime.context.embedder, query)
+        # Letters are scoped to their own case (ADR-0006); staff questions see whatever RLS allows.
+        scope = state["case_id"] if as_of == "confirmed_event_date" else None
+        with _conn(runtime, purpose) as conn:
+            hits = retrieval.search_prepared(conn, prepared, when, k=k, case_id=scope)
         return result | {"chunk_ids": [h.chunk_id for h in hits]}
 
     return node
@@ -245,8 +248,9 @@ def agent_answer(max_steps: int = 6) -> Node:
                     submitted = call["args"]
                     break
                 if call["name"] == "search":
+                    prepared = retrieval.Prepared(ctx.embedder, str(call["args"].get("query", "")))
                     with _conn(runtime) as conn:
-                        hits = retrieval.search(conn, ctx.embedder, str(call["args"].get("query", "")), q["as_of"])
+                        hits = retrieval.search_prepared(conn, prepared, q["as_of"])
                     seen += [h for h in hits if h not in seen]
                     items = [{"ref": f"c{seen.index(h) + 1}", "text": h.text} for h in hits]
                     messages.append(ToolMessage(json.dumps(items, ensure_ascii=False), tool_call_id=call["id"]))

@@ -15,6 +15,21 @@ export const RUN_STATUS: Record<string, string> = {
   failed: "Failed",
 };
 
+/** The service had no connection free for the request. Part of it may already have been saved, so this never says
+ * that nothing changed. */
+export const OVERLOADED = "The service is overloaded; reload the page to see what was saved, then try again if needed.";
+
+/** What the ask form says when the agent service refuses a question for a reason the asker can wait out. */
+export const ASK_REFUSALS: Record<string, string> = {
+  still_working: "This question is still being answered; ask again in a moment.",
+  rate_limited: "You are asking faster than allowed; wait a minute and ask again.",
+  at_capacity:
+    "The service is answering as many questions as it can; ask again in a few seconds. Your question was not recorded.",
+  own_questions_under_way:
+    "Your other questions are still being answered; ask this one when one of them has finished. It was not recorded.",
+  pool_exhausted: OVERLOADED,
+};
+
 /** "2026-09-20" → "20 September 2026", independent of the server's locale and time zone. */
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return "";

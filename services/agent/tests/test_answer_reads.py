@@ -122,3 +122,73 @@ def test_an_answer_is_unreadable_once_its_asker_loses_a_document_it_was_given(db
     admin.execute("DELETE FROM app.document_grants WHERE document_id = %s", (uncited[0],))
     admin.commit()
     assert service.answer_text(users["sam"], answer_id) is None
+
+
+def test_an_answer_stored_before_context_documents_were_kept_is_never_returned(db, fresh, users, admin):
+    """Which documents its model was given is unknown, so no audit of it could be complete: it fails closed."""
+    client = TestClient(create_app(service_with(db, Repeating()), VERIFY))
+    r = client.post("/questions", json=QUESTION, headers=auth(users["sam"]))
+    run_id = r.json()["run_id"]
+    answer_id = str(admin.execute("SELECT id FROM app.answers WHERE run_id = %s", (run_id,)).fetchone()["id"])
+    admin.execute("UPDATE app.answers SET context_document_ids = NULL WHERE id = %s", (answer_id,))
+    admin.commit()
+    assert service_with(db, FakeModel()).answer_text(users["sam"], answer_id) is None
+
+
+@pytest.mark.parametrize("mode", ["pipeline", "agent"])
+def test_a_grant_withdrawn_during_the_model_call_fails_closed_and_a_retry_answers_from_what_is_readable(
+    db, fresh, users, admin, admin_dsn, mode
+):
+    import psycopg
+
+    withdrawn: list[str] = []
+
+    class Withdrawing(Repeating):
+        """Withdraws the grant on the document it repeats, once, while it is answering."""
+
+        def _answer(self, question, items):
+            out = super()._answer(question, items)
+            if not withdrawn:
+                with psycopg.connect(admin_dsn, autocommit=True) as conn:
+                    doc = conn.execute("SELECT document_id FROM app.chunks WHERE text = %s", (out.answer,)).fetchone()
+                    withdrawn.append(str(doc[0]))
+                    conn.execute("DELETE FROM app.document_grants WHERE document_id = %s", (withdrawn[0],))
+            return out
+
+    clear_reads(admin)
+    client = TestClient(create_app(service_with(db, Withdrawing()), VERIFY))
+    r = client.post("/questions", json=QUESTION | {"mode": mode}, headers=auth(users["sam"]))
+    assert (r.status_code, r.json()["detail"]) == (409, "run_stopped")  # nothing stored, nothing returned
+    run_id = r.json()["run_id"]
+    admin.commit()
+    assert admin.execute("SELECT count(*) AS n FROM app.answers WHERE run_id = %s", (run_id,)).fetchone()["n"] == 0
+    assert reads(admin, users["sam"], "api") == []
+
+    assert client.post(f"/runs/{run_id}/retry", headers=auth(users["sam"])).status_code == 202
+    answer = stored(admin, run_id)
+    assert answer is not None and withdrawn[0] not in {str(d) for d in answer["context_document_ids"]}
+
+
+def test_an_agent_answer_stored_before_a_crash_keeps_every_document_its_model_saw(db, fresh, users, admin):
+    """The rerun after a crash finds the stored answer; its context list is the one written with it."""
+    crashed: list[str] = []
+
+    def crash_once(point: str) -> None:
+        if point == "agent_answer:after" and not crashed:
+            crashed.append(point)
+            raise RuntimeError("process ended")
+
+    checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
+    service = Service(db, Repeating(), HashEmbedder(), checkpointer, crash_once)
+    client = TestClient(create_app(service, VERIFY))
+    r = client.post("/questions", json=QUESTION | {"mode": "agent"}, headers=auth(users["sam"]))
+    assert (r.status_code, r.json()["detail"]) == (409, "run_stopped")
+    run_id = r.json()["run_id"]
+    before = stored(admin, run_id)
+    assert before["context_document_ids"] and set(before["context_document_ids"]) > set(before["source_document_ids"])
+
+    assert client.post(f"/runs/{run_id}/retry", headers=auth(users["sam"])).status_code == 202
+    after = stored(admin, run_id)
+    assert after["context_document_ids"] == before["context_document_ids"]
+    admin.commit()
+    assert admin.execute("SELECT count(*) AS n FROM app.answers WHERE run_id = %s", (run_id,)).fetchone()["n"] == 1

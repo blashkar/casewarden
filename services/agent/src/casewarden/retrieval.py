@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Any, Literal
 
+import numpy as np
 import psycopg
 from psycopg.rows import DictRow
 
@@ -236,6 +237,8 @@ def answer_reads(answer: dict[str, Any]) -> set[str]:
     model's text; otherwise every document the model was given, cited or not, since its summary may repeat any."""
     if answer["abstained"]:
         return set()
+    if answer["context_document_ids"] is None:  # never readable (016_answer_context_documents.sql); kept closed
+        raise ValueError("an answer without its context documents cannot be audited")
     return {str(d) for d in (*answer["source_document_ids"], *answer["context_document_ids"])}
 
 
@@ -267,6 +270,38 @@ def search(
     `config`, the one shipped for this embedder is used."""
     config = config or default_config(embedder)
     return read_chunks(conn, ranked_ids(conn, embedder, query, as_of, case_id=case_id, kinds=kinds, config=config)[:k])
+
+
+class Prepared:
+    """A query made ready for search before any connection is taken: rewritten, if the config rewrites, and each
+    query embedded. Rewriting and embedding may call a model server, and a pooled connection held open meanwhile is
+    one no other request can use. It stands in for the embedder during the search, answering only these queries."""
+
+    def __init__(self, embedder: Embedder, query: str, config: RetrievalConfig | None = None):
+        self.name = embedder.name
+        self.config = config or default_config(embedder)
+        self.queries = [query, *(rewriting.get(self.config.rewrite).rewrite(query) if self.config.rewrite else [])]
+        self._vectors = {q: embedder.query(q) for q in self.queries}
+
+    def query(self, text: str) -> np.ndarray:
+        return self._vectors[text]  # a KeyError, never a model call, for a query that was not prepared
+
+    def documents(self, texts: list[str]) -> np.ndarray:
+        raise TypeError("a prepared query embeds no documents")
+
+
+def search_prepared(
+    conn: psycopg.Connection[DictRow],
+    prepared: Prepared,
+    as_of: date,
+    k: int = 6,
+    case_id: str | None = None,
+    kinds: list[str] | None = None,
+) -> list[Hit]:
+    """`search` for a query prepared beforehand: on `conn`, only the database work."""
+    c = prepared.config
+    ranked = ranked_queries(conn, prepared, prepared.queries, as_of, case_id=case_id, kinds=kinds, config=c)
+    return read_chunks(conn, ranked[:k])
 
 
 def ranked_ids(

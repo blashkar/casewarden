@@ -5,7 +5,7 @@ import { currentUser } from "@/lib/session";
 import type { CaseDetail } from "@/lib/types";
 import { startComplaint } from "../../actions";
 import { forDisplay } from "@/lib/display";
-import { formatDate, RUN_STATUS } from "@/lib/labels";
+import { formatDate, OVERLOADED, RUN_STATUS } from "@/lib/labels";
 import { Complaint } from "../../complaint";
 
 export const dynamic = "force-dynamic";
@@ -19,9 +19,9 @@ export default async function Case({
   searchParams,
 }: {
   params: Promise<{ caseId: string }>;
-  searchParams: Promise<{ busy?: string; limited?: string }>;
+  searchParams: Promise<{ busy?: string; limited?: string; overloaded?: string }>;
 }) {
-  const { busy, limited } = await searchParams;
+  const { busy, limited, overloaded } = await searchParams;
   const user = await currentUser();
   if (!user) redirect("/");
   let detail: CaseDetail;
@@ -47,6 +47,7 @@ export default async function Case({
         <Complaint detail={detail} />
         {busy && <p>The service is busy; try again in a moment. Nothing was changed.</p>}
         {limited && <p>You are making requests faster than allowed; wait a minute and try again.</p>}
+        {overloaded && <p>{OVERLOADED}</p>}
         {openRun ? (
           <p>
             <a href={`/runs/${openRun.id}`}>Continue the open run</a>

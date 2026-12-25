@@ -73,8 +73,8 @@ class Recorded:
             self.databases.append(real_db(*a, **k))
             return self.databases[-1]
 
-        def checkpointer(dsn):
-            self.savers.append(real_checkpointer(dsn))
+        def checkpointer(dsn, *a):
+            self.savers.append(real_checkpointer(dsn, *a))
             return self.savers[-1]
 
         checkpointer.cache_clear = real_checkpointer.cache_clear  # type: ignore[attr-defined]
@@ -90,7 +90,7 @@ def test_a_failing_start_closes_every_pool_it_opened(monkeypatch, seeded):
     """The checkpoint check fails: the database pools are closed, and the process can exit at once."""
     recorded = Recorded(monkeypatch)
 
-    def missing(_dsn):
+    def missing(*_a):
         raise CheckpointTablesMissing("run casewarden-migrate")
 
     monkeypatch.setattr(checkpoints, "postgres_checkpointer", missing)
