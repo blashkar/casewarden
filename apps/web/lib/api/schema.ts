@@ -5,7 +5,7 @@ export type Answer = {
   abstained: boolean;
   quotes: string[];
   sources: Source[];
-  summary: string;
+  summary: string | null;
   summary_verified: false;
 };
 

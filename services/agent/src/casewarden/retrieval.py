@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import psycopg
@@ -230,6 +230,16 @@ def record_reads(
             "INSERT INTO app.audit (actor, action, document_id, channel) VALUES (%s, 'read', %s, %s)",
             (user_id, doc, channel),
         )
+
+
+def answer_reads(answer: dict[str, Any]) -> set[str]:
+    """The documents whose text returning `answer` hands out: none for an abstention, which is returned without the
+    model's text; otherwise every document the model was given, cited or not, since its summary may repeat any."""
+    if answer["abstained"]:
+        return set()
+    if answer["context_document_ids"] is None:  # never readable (016_answer_context_documents.sql); kept closed
+        raise ValueError("an answer without its context documents cannot be audited")
+    return {str(d) for d in (*answer["source_document_ids"], *answer["context_document_ids"])}
 
 
 def read_chunks(conn: psycopg.Connection[DictRow], chunk_ids: list[str]) -> list[Hit]:

@@ -86,6 +86,12 @@ the database schema or a retrieval config's hash.
   small, so status reads, handoffs and session checks stay fast under full load. Queries are embedded before a
   connection is taken. A request that still finds no connection answers `503 pool_exhausted`, never `500`, and the
   pages ask the user to reload to see what was saved (ADR-0009).
+- **An answer's read audit covers every document the model was given.** The model's summary may repeat text from
+  any document in its context, cited or not, so returning an answer (API or MCP) writes a `read` row for each of
+  them. They are stored as `answers.context_document_ids` (migration 016), apart from the cited sources the page
+  names, and an answer is readable only while its asker can read them all. An answer stored before this has no
+  such list and is never returned. An abstention is returned without the model's text (`summary` is `null`) and
+  reads nothing.
 
 ## [0.2.0] - 2026-12-17
 
