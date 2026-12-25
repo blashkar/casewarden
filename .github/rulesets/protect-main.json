@@ -28,7 +28,10 @@
           { "context": "agent", "integration_id": 15368 },
           { "context": "web", "integration_id": 15368 },
           { "context": "e2e", "integration_id": 15368 },
-          { "context": "secrets", "integration_id": 15368 }
+          { "context": "secrets", "integration_id": 15368 },
+          { "context": "audit", "integration_id": 15368 },
+          { "context": "analyze (python)", "integration_id": 15368 },
+          { "context": "analyze (javascript-typescript)", "integration_id": 15368 }
         ]
       }
     }

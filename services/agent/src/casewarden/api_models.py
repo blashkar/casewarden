@@ -35,6 +35,8 @@ class Ready(BaseModel):
 
 class SessionStarted(BaseModel):
     session_id: str
+    # The session's absolute lifetime (CW_SESSION_HOURS), so the web server's cookie expires no earlier or later.
+    expires_in: int
 
 
 class SessionsEnded(BaseModel):

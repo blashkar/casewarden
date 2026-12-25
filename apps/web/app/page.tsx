@@ -48,7 +48,7 @@ export default async function Home() {
           </form>
         </div>
       </section>
-      <AskForm />
+      <AskForm today={new Date().toISOString().slice(0, 10)} />
       <section>
         <h2>Complaint cases you can see</h2>
         {cases.length === 0 && <p className="muted">None.</p>}

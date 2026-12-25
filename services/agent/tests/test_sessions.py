@@ -144,3 +144,19 @@ def test_a_malformed_session_id_is_refused_before_the_database(client, users, se
 def test_session_routes_need_a_token(client):
     assert client.post("/sessions").status_code == 401
     assert client.post("/sessions/check", json={"session_id": "A" * 43}).status_code == 401
+
+
+@pytest.mark.parametrize("hours", [2, 12])
+def test_a_new_session_reports_its_lifetime_for_the_cookie(db, fresh, users, hours):
+    """The web server's cookie expires when the session does, whatever CW_SESSION_HOURS says, above or below 8."""
+    from casewarden.service import SessionPolicy
+
+    service = Service(
+        db,
+        FakeModel(),
+        HashEmbedder(),
+        postgres_checkpointer(settings().dsn("cw_checkpoint")),
+        sessions=SessionPolicy(30 * 60, hours * 3600),
+    )
+    r = TestClient(create_app(service, VERIFY)).post("/sessions", headers=auth(users["sam"]))
+    assert (r.status_code, r.json()["expires_in"]) == (201, hours * 3600)

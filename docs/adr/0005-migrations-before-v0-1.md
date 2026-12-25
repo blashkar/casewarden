@@ -4,8 +4,8 @@ Status: accepted
 
 ## Context
 
-The schema changed with almost every review finding during the first build. Adding a numbered migration for each
-fix would leave a long chain of corrections for a schema nobody has deployed. Rewriting applied files in place,
+The schema changed with almost every fix during the first build. Adding a numbered migration for each fix would
+leave a long chain of corrections for a schema nobody has deployed. Rewriting applied files in place,
 however, lets an existing database drift from the repo while `migrate` reports nothing to do.
 
 ## Decision

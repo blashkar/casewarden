@@ -42,14 +42,16 @@ describe("agent tokens", () => {
   });
 });
 
+const HOURS_8 = 8 * 60 * 60;
+
 describe("sessions", () => {
   it("round-trip", async () => {
     const ref = { userId: "u-2", sessionId: "s".repeat(43) };
-    expect(await readSession(await signSession(ref, SECRET), SECRET)).toEqual(ref);
+    expect(await readSession(await signSession(ref, SECRET, HOURS_8), SECRET)).toEqual(ref);
   });
 
   it("reject another secret, garbage and nothing", async () => {
-    expect(await readSession(await signSession({ userId: "u-2", sessionId: "s".repeat(43) }, OTHER), SECRET)).toBeNull();
+    expect(await readSession(await signSession({ userId: "u-2", sessionId: "s".repeat(43) }, OTHER, HOURS_8), SECRET)).toBeNull();
     expect(await readSession("not-a-token", SECRET)).toBeNull();
     expect(await readSession(undefined, SECRET)).toBeNull();
   });
@@ -66,13 +68,24 @@ describe("sessions", () => {
   });
 
   it("cannot be replayed as an agent token, nor an agent token as a session", async () => {
-    const session = await signSession({ userId: "u-3", sessionId: "s".repeat(43) }, SECRET);
+    const session = await signSession({ userId: "u-3", sessionId: "s".repeat(43) }, SECRET, HOURS_8);
     await expect(jwtVerify(session, new TextEncoder().encode(SECRET), { audience: AGENT_AUDIENCE })).rejects.toThrow();
     expect(await readSession(await mintAgentToken("u-3", (await testKeys()).signing), SECRET)).toBeNull();
   });
 
-  it("expire", async () => {
-    const old = await signSession({ userId: "u-4", sessionId: "s".repeat(43) }, SECRET, Date.now() - 9 * 60 * 60 * 1000);
-    expect(await readSession(old, SECRET)).toBeNull();
+  it("expire after the lifetime the agent service reported, not a fixed one", async () => {
+    const ref = { userId: "u-4", sessionId: "s".repeat(43) };
+    const nineHoursAgo = Date.now() - 9 * 60 * 60 * 1000;
+    expect(await readSession(await signSession(ref, SECRET, HOURS_8, nineHoursAgo), SECRET)).toBeNull();
+    // CW_SESSION_HOURS=12: still valid after nine hours.
+    expect(await readSession(await signSession(ref, SECRET, 12 * 60 * 60, nineHoursAgo), SECRET)).toEqual(ref);
+    // CW_SESSION_HOURS=2: already expired after three.
+    const threeHoursAgo = Date.now() - 3 * 60 * 60 * 1000;
+    expect(await readSession(await signSession(ref, SECRET, 2 * 60 * 60, threeHoursAgo), SECRET)).toBeNull();
+  });
+
+  it("refuse a lifetime that is not positive whole seconds", async () => {
+    const ref = { userId: "u-6", sessionId: "s".repeat(43) };
+    for (const bad of [0, -1, 1.5, Number.NaN]) await expect(signSession(ref, SECRET, bad)).rejects.toThrow();
   });
 });

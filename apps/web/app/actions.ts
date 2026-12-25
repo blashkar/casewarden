@@ -10,7 +10,7 @@ import { ASK_REFUSALS } from "@/lib/labels";
 import { setting } from "@/lib/env";
 import { currentSession, currentUser, SESSION_COOKIE } from "@/lib/session";
 import { readSession, signSession } from "@/lib/tokens";
-import type { Answer, QuestionView, RunView } from "@/lib/types";
+import type { Answer, QuestionView, RunView, SessionStarted } from "@/lib/types";
 
 async function requireUser(): Promise<string> {
   const user = await currentUser();
@@ -24,9 +24,10 @@ export async function login(form: FormData): Promise<void> {
   const id = String(form.get("user") ?? "");
   if (!demoUsers().some((u) => u.id === id)) redirect("/");
   await endThisSession();
-  const { session_id } = await agent<{ session_id: string }>(id, "/sessions", { method: "POST" });
+  const { session_id, expires_in } = await agent<SessionStarted>(id, "/sessions", { method: "POST" });
   const jar = await cookies();
-  jar.set(SESSION_COOKIE, await signSession({ userId: id, sessionId: session_id }, setting("CW_WEB_SESSION_SECRET")), {
+  const ref = { userId: id, sessionId: session_id };
+  jar.set(SESSION_COOKIE, await signSession(ref, setting("CW_WEB_SESSION_SECRET"), expires_in), {
     httpOnly: true,
     sameSite: "strict",
     secure: await secureCookie(),

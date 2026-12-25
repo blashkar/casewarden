@@ -109,16 +109,22 @@ def test_churn_without_vacuum_exhausts_the_iterative_scan(db, seeded, users, adm
     restores it."""
     questions = [q["question"] for q in seeded["questions"]]
     columns = "id, document_id, ord, text, embedding, embed_model"
+    # Autovacuum could clean the table during the churn and remove the very dead entries this test needs, so it is
+    # off for this table while the test runs, and on again afterwards however the test ends.
     with psycopg.connect(admin_dsn, autocommit=True) as admin:
-        admin.execute(f"CREATE TEMP TABLE kept AS SELECT {columns} FROM app.chunks")  # noqa: S608 - constant
-        for _ in range(150):  # what re-seeding does: delete every chunk and insert it again
-            with admin.transaction():
-                admin.execute("DELETE FROM app.chunks")
-                admin.execute(f"INSERT INTO app.chunks ({columns}) SELECT {columns} FROM kept")  # noqa: S608
+        admin.execute("ALTER TABLE app.chunks SET (autovacuum_enabled = false)")
     try:
+        with psycopg.connect(admin_dsn, autocommit=True) as admin:
+            admin.execute(f"CREATE TEMP TABLE kept AS SELECT {columns} FROM app.chunks")  # noqa: S608 - constant
+            for _ in range(150):  # what re-seeding does: delete every chunk and insert it again
+                with admin.transaction():
+                    admin.execute("DELETE FROM app.chunks")
+                    admin.execute(f"INSERT INTO app.chunks ({columns}) SELECT {columns} FROM kept")  # noqa: S608
         with db.as_user(users["sam"]) as conn:
             assert any(short for short, _ in compare(conn, questions, HNSW))
     finally:
+        with psycopg.connect(admin_dsn, autocommit=True) as admin:
+            admin.execute("ALTER TABLE app.chunks RESET (autovacuum_enabled)")
         vacuum(admin_dsn)
     with db.as_user(users["sam"]) as conn:
         assert not any(short for short, _ in compare(conn, questions, HNSW))

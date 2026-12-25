@@ -16,7 +16,6 @@ the database schema or a retrieval config's hash.
   container, once per idempotency key and only complete, and delivers nothing; the service restarts after an
   unexpected error. Once a letter is approved, the run page's status follows it (`letter_status` on
   `GET /runs/{id}`) until it is sent, or says what to do when it was held or failed.
-
 - **Injected-letter study** (`make injection`): instructions planted in call notes and complaints, against both
   workflows, with the fake and the local model, reported as rates in the threat model, and a regression test for
   each attack against a model that obeys it.
@@ -27,6 +26,8 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- The required checks for `main` in `.github/rulesets/protect-main.json` include `audit` and both CodeQL analyses,
+  and a guard test keeps them equal to the CI and CodeQL jobs.
 - **orjson is no longer installed.** LangGraph (1.3.4, checkpoint 4.4.1, Postgres checkpointer 3.3.0, SDK 0.4.17),
   LangSmith (0.18.0) and langchain-core (1.9.5) now use meteorjson 3.13.0, a temporary fork of orjson. orjson's
   advisories are not stated fixed in the fork, which has three of its own; all stay unreachable from casewarden, as
@@ -85,6 +86,13 @@ the database schema or a retrieval config's hash.
 
 ### Fixed
 
+- **Handing a run to a person takes the run's lock** (migration 018), as an approval and a queued letter do, so at
+  the database level they happen one after the other.
+- **The session cookie lasts as long as the session.** `POST /sessions` reports `expires_in` (`CW_SESSION_HOURS`),
+  and the web server's cookie expires then, instead of after a fixed eight hours.
+- The ask form's as-of date defaults to today.
+- The CI database is published on port 15432, below the range the runner uses for outgoing connections.
+- The readiness test that cuts the app's database connections cuts only its own database's.
 - **Starting the stack again keeps its data.** The one-shot setup migrates at every start but seeds only an empty
   database (`casewarden-seed --if-empty`), so runs, letters and the audit trail survive `make up`. Replacing the
   data is explicit: `make reset`, or `casewarden-seed` without the flag; `make e2e` still reseeds.
