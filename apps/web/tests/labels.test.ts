@@ -15,6 +15,7 @@ describe("labels", () => {
   it("words every refusal a question can wait out", () => {
     expect(Object.keys(ASK_REFUSALS).sort()).toEqual([
       "at_capacity",
+      "invalid_input",
       "own_questions_under_way",
       "pool_exhausted",
       "rate_limited",
@@ -22,6 +23,7 @@ describe("labels", () => {
     ]);
     expect(ASK_REFUSALS.at_capacity).toMatch(/not recorded/);
     expect(ASK_REFUSALS.own_questions_under_way).toMatch(/not recorded/);
+    expect(ASK_REFUSALS.invalid_input).toMatch(/3 to 2000 characters/);
     // An earlier write of the request may have been committed: never claimed to be unchanged.
     expect(ASK_REFUSALS.pool_exhausted).toBe(OVERLOADED);
     expect(OVERLOADED).not.toMatch(/not recorded|nothing (was )?changed/i);

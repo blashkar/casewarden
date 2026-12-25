@@ -33,6 +33,11 @@ export const LETTER_PENDING = new Set(["queued", "sending"]);
  * that nothing changed. */
 export const OVERLOADED = "The service is overloaded; reload the page to see what was saved, then try again if needed.";
 
+/** The agent service's limits on a question (services/agent/src/casewarden/limits.py; a guard test keeps them
+ * equal). */
+export const QUESTION_MIN = 3;
+export const QUESTION_MAX = 2000;
+
 /** What the ask form says when the agent service refuses a question for a reason the asker can wait out. */
 export const ASK_REFUSALS: Record<string, string> = {
   still_working: "This question is still being answered; ask again in a moment.",
@@ -42,6 +47,7 @@ export const ASK_REFUSALS: Record<string, string> = {
   own_questions_under_way:
     "Your other questions are still being answered; ask this one when one of them has finished. It was not recorded.",
   pool_exhausted: OVERLOADED,
+  invalid_input: `A question must be ${QUESTION_MIN} to ${QUESTION_MAX} characters, not counting spaces around it. It was not recorded.`,
 };
 
 /** "2026-09-20" → "20 September 2026", independent of the server's locale and time zone. */

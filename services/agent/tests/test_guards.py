@@ -184,3 +184,13 @@ def test_dependabot_holds_back_playwright_version_updates_but_not_its_security_u
     assert set(rules) == {"@playwright/test", "playwright", "playwright-core"}
     every = {"version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"}
     assert all(set(r.get("update-types", [])) == every for r in rules.values()), rules
+
+
+def test_the_ask_form_states_the_services_question_limits():
+    """The form's maxLength and its message about a refused question use the same limits as the service."""
+    from casewarden.config import REPO
+    from casewarden.limits import QUESTION_MAX, QUESTION_MIN
+
+    labels = (REPO / "apps" / "web" / "lib" / "labels.ts").read_text()
+    assert f"export const QUESTION_MIN = {QUESTION_MIN};" in labels
+    assert f"export const QUESTION_MAX = {QUESTION_MAX};" in labels

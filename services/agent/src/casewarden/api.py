@@ -17,6 +17,7 @@ from uuid import UUID
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg_pool import PoolTimeout
@@ -28,6 +29,7 @@ from .checkpoints import postgres_checkpointer
 from .config import REPO, settings
 from .db import Database, pool_size
 from .embed import check_embedder, make_embedder
+from .limits import QUESTION_MAX, QUESTION_MIN, check_question
 from .models import make_model
 from .service import (
     AlreadyDecided,
@@ -75,9 +77,15 @@ def as_of_in_range(d: date) -> bool:
 
 
 class Question(BaseModel):
-    question: str = Field(min_length=3, max_length=2000)
+    question: str = Field(min_length=QUESTION_MIN, max_length=QUESTION_MAX)
     as_of: date
     mode: Literal["pipeline", "agent"] = "pipeline"
+
+    @field_validator("question")
+    @classmethod
+    def acceptable_text(cls, v: str) -> str:
+        check_question("question", v)  # the same rules as over MCP (casewarden.limits)
+        return v
 
     @field_validator("as_of")
     @classmethod
@@ -156,6 +164,13 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
     )
     app.state.verify_keys = verify_keys
     app.middleware("http")(telemetry.http_middleware())
+
+    @app.exception_handler(RequestValidationError)
+    def invalid(_: Request, e: RequestValidationError) -> JSONResponse:
+        # FastAPI's own body, without the submitted values (`input`, `ctx`): they can be long, are the user's text,
+        # and may not even be encodable (a lone surrogate).
+        detail = [{"type": err["type"], "loc": list(err["loc"]), "msg": err["msg"]} for err in e.errors()]
+        return JSONResponse({"detail": detail}, 422)
 
     @app.exception_handler(NotFound)
     def not_found(_: Request, __: NotFound) -> JSONResponse:
