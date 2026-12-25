@@ -79,12 +79,13 @@ class Source(BaseModel):
 
 class Answer(BaseModel):
     """The verified quotes are the answer. The model's own wording is the summary, always marked unverified: quote
-    checks prove the words exist in the source, not that the summary follows from them."""
+    checks prove the words exist in the source, not that the summary follows from them. An abstention has no quotes
+    and no summary. `sources` names the documents the quotes come from."""
 
     abstained: bool
     quotes: list[str]
     sources: list[Source]
-    summary: str
+    summary: str | None
     summary_verified: Literal[False]
 
 
