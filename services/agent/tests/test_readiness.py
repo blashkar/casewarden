@@ -106,7 +106,11 @@ def test_connections_the_server_dropped_are_replaced(db, seeded, admin):
     the pools replace them the service may read as not ready for a moment; it is ready again without a restart."""
     client = TestClient(create_app(service_with(db), VERIFY))
     assert eventually_ready(client)
-    admin.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename IN ('cw_app', 'cw_checkpoint')")
+    # This database's connections only: another run, or the local stack, may share the server.
+    admin.execute(
+        """SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+           WHERE usename IN ('cw_app', 'cw_checkpoint') AND datname = current_database()"""
+    )
     admin.commit()
     assert eventually_ready(client)
 

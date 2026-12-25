@@ -258,7 +258,7 @@ minutes idle, or 8 hours, ends one everywhere its cookie was copied
 
 ## User-experience tests
 
-`apps/web/e2e` is a Playwright suite of 31 tests that runs on every push and pull request. It runs against the
+`apps/web/e2e` is a Playwright suite that runs on every push and pull request. It runs against the
 built stack, inside the official Playwright image pinned by digest, so screenshots render the same locally and in
 CI. It uses the deterministic fake model, so a failure means the experience changed.
 
@@ -328,7 +328,10 @@ report a vulnerability.
 
 Not built yet:
 - the pre-registered held-out evaluation, with its blind hand audit;
-- a sender that delivers letters (mail or print); the dispatcher's only sender is the local demo.
+- a sender that delivers letters (mail or print); the dispatcher's only sender is the local demo;
+- document ingestion: documents, chunks and grants come only from the synthetic world, loaded by `casewarden-seed`;
+- data retention: runs, questions, answers, drafts, letters, audit rows and checkpoints are kept indefinitely;
+  nothing removes them.
 
 ## Licence
 

@@ -4,7 +4,6 @@ import { SignJWT, importJWK, jwtVerify, type JWK } from "jose";
 export const AGENT_AUDIENCE = "agent";
 export const AGENT_TTL_SECONDS = 60;
 const SESSION_AUDIENCE = "casewarden-web";
-const SESSION_TTL_SECONDS = 8 * 60 * 60;
 
 const sessionKey = (secret: string) => {
   if (secret.length < 32) throw new Error("secrets must be at least 32 characters");
@@ -50,14 +49,22 @@ export async function mintAgentToken(userId: string, signing: SigningKey, now = 
  * cookie can never be replayed against the agent service. */
 export type SessionRef = { userId: string; sessionId: string };
 
-export async function signSession(ref: SessionRef, secret: string, now = Date.now()): Promise<string> {
+/** `expiresIn` is the session's lifetime as the agent service reports it when it starts the session
+ * (CW_SESSION_HOURS), so the cookie lasts exactly as long as the session can. */
+export async function signSession(
+  ref: SessionRef,
+  secret: string,
+  expiresIn: number,
+  now = Date.now(),
+): Promise<string> {
+  if (!Number.isInteger(expiresIn) || expiresIn <= 0) throw new Error("a session lifetime must be positive seconds");
   const iat = Math.floor(now / 1000);
   return new SignJWT({ sid: ref.sessionId })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(ref.userId)
     .setAudience(SESSION_AUDIENCE)
     .setIssuedAt(iat)
-    .setExpirationTime(iat + SESSION_TTL_SECONDS)
+    .setExpirationTime(iat + expiresIn)
     .sign(sessionKey(secret));
 }
 

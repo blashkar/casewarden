@@ -22,12 +22,15 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci-only-admin
           POSTGRES_DB: casewarden
+        # Below Linux's range for outgoing connections (32768 to 60999), so no connection the runner makes can
+        # already hold it; CW_DB_PORT below matches.
         ports:
-          - 55432:5432
+          - 15432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d casewarden"
           --health-interval 2s --health-timeout 3s --health-retries 30
     env:
+      CW_DB_PORT: "15432"
       # Throwaway values for the CI database; nothing real.
       POSTGRES_PASSWORD: ci-only-admin
       CW_OWNER_PASSWORD: ci-only-owner
@@ -101,6 +104,8 @@ jobs:
       CW_AUDIT_PASSWORD: ci-only-audit
       CW_WEB_SESSION_SECRET: ci-only-web-session-secret-not-used-elsewhere
       CW_DEMO_LOGIN: "1"
+      # The stack publishes Postgres on this host port: below the range for outgoing connections, as in the agent job.
+      CW_DB_PORT: "15432"
       # The browser suite acts quickly as a few users; it runs with a limit it cannot reach, set here, not by luck.
       CW_RATE_LIMIT: "10000"
       # The services export traces to the e2e profile's sink, so the suite can check one trace spans them all.

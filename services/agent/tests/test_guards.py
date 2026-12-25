@@ -184,3 +184,19 @@ def test_dependabot_holds_back_playwright_version_updates_but_not_its_security_u
     assert set(rules) == {"@playwright/test", "playwright", "playwright-core"}
     every = {"version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"}
     assert all(set(r.get("update-types", [])) == every for r in rules.values()), rules
+
+
+def test_every_check_ci_runs_on_a_pull_request_is_required_to_merge():
+    """The ruleset requires exactly the jobs of the CI and CodeQL workflows, matrix entries by their check names, so
+    a failing audit or analysis blocks a merge, and a renamed job does not silently stop being required."""
+    import yaml
+
+    from casewarden.config import REPO
+
+    workflows = REPO / ".github" / "workflows"
+    names = set(yaml.safe_load((workflows / "ci.yml").read_text())["jobs"])
+    for job, spec in yaml.safe_load((workflows / "codeql.yml").read_text())["jobs"].items():
+        names |= {f"{job} ({language})" for language in spec["strategy"]["matrix"]["language"]}
+    ruleset = json.loads((REPO / ".github" / "rulesets" / "protect-main.json").read_text())
+    checks = next(r for r in ruleset["rules"] if r["type"] == "required_status_checks")["parameters"]
+    assert {c["context"] for c in checks["required_status_checks"]} == names

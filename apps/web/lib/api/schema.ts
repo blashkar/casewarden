@@ -142,6 +142,7 @@ export type SessionRef = {
 
 export type SessionStarted = {
   session_id: string;
+  expires_in: number;
 };
 
 export type SessionsEnded = {

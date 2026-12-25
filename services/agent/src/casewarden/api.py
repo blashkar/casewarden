@@ -1,7 +1,8 @@
 """The agent service's HTTP API.
 
-Identity comes only from a short-lived signed token (HS256, audience `agent`, at most 60 seconds, subject = user
-id) that the web app mints for its logged-in user; no request field can name another user. Run ids are looked up
+Identity comes only from a short-lived signed token (EdDSA with an Ed25519 key only the web server holds, audience
+exactly `agent`, at most 60 seconds, subject = user id; docs/adr/0013) that the web app mints for its logged-in
+user; no request field can name another user. Run ids are looked up
 under the caller's permissions, so a run they cannot see is a 404, the same as one that does not exist. Errors
 carry codes, never document text.
 """
@@ -321,7 +322,7 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
     # one. Each acts for the token's user only; a session id comes in the body, never in a URL.
     @app.post("/sessions", status_code=201)
     def start_session(uid: User) -> out.SessionStarted:
-        return out.SessionStarted(session_id=service.start_session(uid))
+        return out.SessionStarted(session_id=service.start_session(uid), expires_in=service.sessions.lifetime_seconds)
 
     @app.post("/sessions/check", status_code=204, responses={401: {"model": out.Problem}})
     def check_session(body: SessionRef, uid: User) -> Response:

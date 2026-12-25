@@ -5,7 +5,8 @@
 Nothing is pushed to `main` directly. Every change goes on a branch and through a pull request:
 
 1. Branch from `main`, commit, push the branch, open a pull request.
-2. CI must pass: `agent`, `web`, `e2e` and `secrets`, on a branch up to date with `main`.
+2. CI must pass: `agent`, `web`, `e2e`, `secrets` and `audit`, and the CodeQL analyses `analyze (python)` and
+   `analyze (javascript-typescript)`, on a branch up to date with `main`.
 3. A maintainer reviews and approves. Pushing new commits dismisses earlier approvals, and every review thread
    must be resolved.
 4. The maintainer merges, by squash, so `main` stays linear. Nobody else merges, and auto-merge is off.

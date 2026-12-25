@@ -4,7 +4,8 @@ import { useActionState } from "react";
 import { ask, type AskState } from "./actions";
 import { Quotes } from "./quotes";
 
-export function AskForm() {
+/** `today` (YYYY-MM-DD, from the server) is the as-of date until the user picks another. */
+export function AskForm({ today }: { today: string }) {
   const [state, action, pending] = useActionState<AskState, FormData>(ask, {});
   return (
     <section>
@@ -15,7 +16,7 @@ export function AskForm() {
         <div className="row">
           <div>
             <label htmlFor="as_of">As of</label>
-            <input id="as_of" name="as_of" type="date" required defaultValue="2026-09-12" />
+            <input id="as_of" name="as_of" type="date" required defaultValue={today} />
           </div>
           <div>
             <label htmlFor="mode">Mode</label>

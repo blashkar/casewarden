@@ -909,13 +909,18 @@
       },
       "SessionStarted": {
         "properties": {
+          "expires_in": {
+            "title": "Expires In",
+            "type": "integer"
+          },
           "session_id": {
             "title": "Session Id",
             "type": "string"
           }
         },
         "required": [
-          "session_id"
+          "session_id",
+          "expires_in"
         ],
         "title": "SessionStarted",
         "type": "object"
