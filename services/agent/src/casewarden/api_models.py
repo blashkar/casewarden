@@ -70,6 +70,9 @@ class RunStatusView(RunView):
     # At the approval pause: the decision the caller already recorded on the draft, which the run had not continued
     # with. The page offers to continue with it rather than a new choice.
     your_decision: Literal["approve", "reject"] | None
+    # Once the letter is approved and queued: queued, sending (claimed by the dispatcher), sent (accepted by the
+    # sender), held (no longer valid to send) or failed.
+    letter_status: Literal["queued", "sending", "sent", "held", "failed"] | None
 
 
 class Source(BaseModel):

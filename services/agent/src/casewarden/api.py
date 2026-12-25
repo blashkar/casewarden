@@ -299,7 +299,9 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
     @app.get("/runs/{run_id}")
     def run_status(run_id: UUID, uid: User) -> out.RunStatusView:
         v = service.status(uid, str(run_id))
-        return out.RunStatusView(**view(v).model_dump(), case_id=v.case_id, your_decision=v.your_decision)
+        return out.RunStatusView(
+            **view(v).model_dump(), case_id=v.case_id, your_decision=v.your_decision, letter_status=v.letter_status
+        )
 
     @app.get("/runs/{run_id}/facts")
     def proposed(run_id: UUID, uid: User) -> out.ProposedFacts:

@@ -123,6 +123,7 @@ export type RunStatusView = {
   in_progress: boolean;
   case_id: string | null;
   your_decision: "approve" | "reject" | null;
+  letter_status: "queued" | "sending" | "sent" | "held" | "failed" | null;
 };
 
 export type RunView = {

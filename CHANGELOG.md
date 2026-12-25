@@ -9,6 +9,14 @@ the database schema or a retrieval config's hash.
 
 ### Added
 
+- **The dispatcher runs in the stack.** `casewarden-dispatcher` is a long-running service with its own container,
+  holding only the `cw_dispatch` password. It makes a pass every `CW_DISPATCH_INTERVAL_SECONDS` (default 5),
+  finishes the pass under way before it stops, and is healthy while its passes reach the database. Its only sender
+  is a local demo (`CW_SENDER=demo`, which it refuses to start without) that writes each letter to a file in the
+  container, once per idempotency key and only complete, and delivers nothing; the service restarts after an
+  unexpected error. Once a letter is approved, the run page's status follows it (`letter_status` on
+  `GET /runs/{id}`) until it is sent, or says what to do when it was held or failed.
+
 - **Injected-letter study** (`make injection`): instructions planted in call notes and complaints, against both
   workflows, with the fake and the local model, reported as rates in the threat model, and a regression test for
   each attack against a model that obeys it.
@@ -19,6 +27,10 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **orjson is no longer installed.** LangGraph (1.3.4, checkpoint 4.4.1, Postgres checkpointer 3.3.0, SDK 0.4.17),
+  LangSmith (0.18.0) and langchain-core (1.9.5) now use meteorjson 3.13.0, a temporary fork of orjson. orjson's
+  advisories are not stated fixed in the fork, which has three of its own; all stay unreachable from casewarden, as
+  a test pins (SECURITY.md). The checkpoint tables are unchanged, and runs paused before the upgrade resume after it.
 - **Python dependency updates arrive through a rolling cooldown.** uv resolves releases at least a week old
   (`exclude-newer = "1 week"`) instead of before a fixed date, and Dependabot's uv updates wait the same seven days,
   so each one it proposes can be locked. Security updates are not delayed; a fixed release newer than a week, and
@@ -73,6 +85,9 @@ the database schema or a retrieval config's hash.
 
 ### Fixed
 
+- **Starting the stack again keeps its data.** The one-shot setup migrates at every start but seeds only an empty
+  database (`casewarden-seed --if-empty`), so runs, letters and the audit trail survive `make up`. Replacing the
+  data is explicit: `make reset`, or `casewarden-seed` without the flag; `make e2e` still reseeds.
 - **MCP inputs have the API's limits.** A question, or a search query, is 3 to 2000 characters over both interfaces,
   at least 3 of them besides surrounding whitespace, with no NUL character and no lone surrogate, from one
   definition (`casewarden.limits`). The API answers `422` without echoing the text, and the ask form says what the
