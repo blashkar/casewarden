@@ -20,7 +20,8 @@ test("a question nothing answers says so, instead of an empty box", async ({ pag
 test("an agent outage shows a friendly error, not a stack trace", async ({ page }) => {
   const down = process.env.CW_WEB_DOWN_URL ?? "http://127.0.0.1:3001";
   await signIn(page, "Sam Okafor", down, false);
-  await expect(page.getByRole("alert").filter({ hasText: "Something went wrong" })).toContainText(
+  // The page's own alert, inside <main>; Next.js's route announcer, outside it, also has the alert role.
+  await expect(page.locator("main").getByRole("alert")).toContainText(
     "The casewarden service is not reachable right now",
   );
   await expect(page.locator("body")).not.toContainText(/Error:|at .*\(|ECONNREFUSED|stack/);
