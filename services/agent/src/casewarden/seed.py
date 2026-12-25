@@ -114,12 +114,21 @@ def load(conn: psycopg.Connection, world: dict, embedder: Embedder) -> dict[str,
     }
 
 
-def seed(world_path: Path = WORLD, embedder_spec: str | None = None, dsn: str | None = None) -> dict[str, int]:
+def seed(
+    world_path: Path = WORLD, embedder_spec: str | None = None, dsn: str | None = None, if_empty: bool = False
+) -> dict[str, int] | None:
+    """Replace everything in the tables `load` fills with the world. With `if_empty`, only a database with no users
+    is seeded, and one that has them is left exactly as it is (None): starting the stack again keeps its runs,
+    letters and audit trail."""
     s = settings()
     world = json.loads(world_path.read_text())
     embedder = make_embedder(embedder_spec or s.embedder, s.ollama_url, REPO / ".cache" / "embeddings")
     with psycopg.connect(dsn or s.dsn("postgres")) as conn:
         with conn.transaction():
+            # Locked first, so two starts at once cannot both find it empty and both seed.
+            conn.execute("LOCK TABLE app.users IN SHARE ROW EXCLUSIVE MODE")
+            if if_empty and conn.execute("SELECT 1 FROM app.users LIMIT 1").fetchone() is not None:
+                return None
             return load(conn, world, embedder)
 
 
@@ -127,8 +136,12 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--world", type=Path, default=WORLD)
     ap.add_argument("--embedder", help="hash or ollama:<model> (default: CW_EMBEDDER)")
+    ap.add_argument(
+        "--if-empty", action="store_true", help="seed only a database with no users; leave one with data unchanged"
+    )
     args = ap.parse_args(argv)
-    print(seed(args.world, args.embedder))
+    counts = seed(args.world, args.embedder, if_empty=args.if_empty)
+    print("kept: the database already has data" if counts is None else counts)
 
 
 if __name__ == "__main__":

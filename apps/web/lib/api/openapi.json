@@ -682,6 +682,24 @@
             "title": "In Progress",
             "type": "boolean"
           },
+          "letter_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "sending",
+                  "sent",
+                  "held",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Letter Status"
+          },
           "outcome": {
             "anyOf": [
               {
@@ -777,7 +795,8 @@
           "stop_code",
           "in_progress",
           "case_id",
-          "your_decision"
+          "your_decision",
+          "letter_status"
         ],
         "title": "RunStatusView",
         "type": "object"

@@ -15,6 +15,20 @@ export const RUN_STATUS: Record<string, string> = {
   failed: "Failed",
 };
 
+/** The run's status once its letter is approved: where the dispatcher has got with it, and, when it was not sent,
+ * what the user can do. In the local stack the sender is a demo: nothing leaves. */
+export const LETTER_STATUS: Record<string, string> = {
+  queued: "Approved and queued for sending",
+  sending: "Approved; the letter is being sent",
+  sent: "Letter sent (local demo: written to a file, not delivered)",
+  held:
+    "Letter not sent: after approval a source lost its clearance or the facts changed. Start a new reply from the case to draft it again.",
+  failed: "Letter not sent: sending failed several times. Start a new reply from the case to try again.",
+};
+
+/** Letters the dispatcher has not finished with yet. */
+export const LETTER_PENDING = new Set(["queued", "sending"]);
+
 /** The service had no connection free for the request. Part of it may already have been saved, so this never says
  * that nothing changed. */
 export const OVERLOADED = "The service is overloaded; reload the page to see what was saved, then try again if needed.";

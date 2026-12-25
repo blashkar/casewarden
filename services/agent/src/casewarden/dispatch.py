@@ -13,15 +13,32 @@
    or marked it failed, it went out all the same, and is recorded once as sent after that.
 
 Delivery is at least once to the sender and exactly once to the customer only if the sender honours the key.
+
+`casewarden-dispatcher` runs passes until it is stopped, as the cw_dispatch role alone. The only sender is the local
+demo (`CW_SENDER=demo`), which delivers nothing: it writes each letter to a file in the container, once per key.
 """
 
 from __future__ import annotations
 
+import argparse
+import logging
+import os
+import signal
+import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
+from uuid import UUID
 
 import psycopg
+from psycopg.conninfo import make_conninfo
 from psycopg.rows import DictRow, dict_row
+
+from .db import CLIENT_LIMITS
+
+log = logging.getLogger("casewarden.dispatch")
 
 
 class Sender(Protocol):
@@ -38,6 +55,37 @@ class FakeSender:
     def send(self, idempotency_key: str, case_id: str, body: str) -> None:
         self.calls += 1
         self.delivered.setdefault(idempotency_key, body)
+
+
+class LocalDemoSender:
+    """LOCAL DEMO ONLY: delivers nothing to anyone. Writes each letter to `<directory>/<idempotency key>.txt`, once
+    per key, as a provider that honours the key would deliver it once; a resend with the same key changes nothing.
+    The key's file appears only complete: the letter is written under a temporary name in the same directory and
+    then linked into place, which never replaces an existing file, so a write that fails part way is sent again."""
+
+    name = "local-demo"
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True)
+
+    def send(self, idempotency_key: str, case_id: str, body: str) -> None:
+        path = self.directory / f"{UUID(idempotency_key)}.txt"  # a UUID, so never a path of its own
+        if path.exists():
+            return  # sent before with this key
+        text = f"LOCAL DEMO - NOT DELIVERED\ncase {UUID(case_id)}\n\n{body}"
+        fd, tmp = tempfile.mkstemp(dir=self.directory, prefix=".sending-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(tmp, path)  # atomic, and fails rather than replace a file another send completed
+            except FileExistsError:
+                pass  # sent meanwhile with this key
+        finally:
+            os.unlink(tmp)
 
 
 @dataclass
@@ -109,3 +157,61 @@ def dispatch(dsn: str, sender: Sender, limit: int = 20, max_attempts: int = 5) -
                     late = conn.execute("SELECT app.record_late_send(%s) AS recorded", (letter["id"],)).fetchone()
                     report.sent_late += bool(late and late["recorded"])
     return report
+
+
+def run(
+    dsn: str,
+    sender: Sender,
+    interval: float,
+    stop: threading.Event,
+    heartbeat: Path | None = None,
+    passes: int | None = None,
+) -> None:
+    """Dispatch passes, `interval` seconds apart, until `stop` is set (or after `passes`). A pass under way when it
+    is set finishes first, so no letter is left between send and mark by a shutdown. After each pass that reached
+    the database, `heartbeat` is touched; a pass that did not is logged with its error class and tried again."""
+    done = 0
+    while not stop.is_set() and (passes is None or done < passes):
+        done += 1
+        try:
+            report = dispatch(make_conninfo(dsn, **CLIENT_LIMITS), sender)
+        except psycopg.Error as e:
+            log.warning("dispatch pass failed: %s", type(e).__name__)  # the class only: messages may name data
+        else:
+            if report.held or report.sent or report.failed:
+                log.info("dispatched: %d sent, %d held, %d failed", report.sent, report.held, report.failed)
+            if heartbeat is not None:
+                heartbeat.touch()
+        stop.wait(interval)
+
+
+def healthy(heartbeat: Path, interval: float, now: float | None = None) -> bool:
+    """Whether a pass reached the database recently: within three intervals and some slack."""
+    try:
+        age = (time.time() if now is None else now) - heartbeat.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    return age < 3 * interval + 10
+
+
+def main(argv: list[str] | None = None) -> None:
+    from .config import settings
+
+    ap = argparse.ArgumentParser(description="Run the letter dispatcher until stopped")
+    ap.add_argument("--check", action="store_true", help="exit 0 if a recent pass reached the database, else 1")
+    args = ap.parse_args(argv)
+    s = settings()
+    if args.check:
+        raise SystemExit(0 if healthy(Path(s.dispatch_heartbeat), s.dispatch_interval) else 1)
+    if s.sender != "demo":
+        raise SystemExit(
+            f"CW_SENDER must be 'demo', not {s.sender!r}: the only sender is the local demo, which delivers nothing"
+        )
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    sender = LocalDemoSender(Path(s.demo_outbox))
+    log.warning("sender: %s (LOCAL DEMO: letters are written to files in the container, never delivered)", sender.name)
+    run(s.dsn("cw_dispatch"), sender, s.dispatch_interval, stop, Path(s.dispatch_heartbeat))
+    log.info("stopped")
