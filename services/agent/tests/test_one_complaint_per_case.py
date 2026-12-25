@@ -54,3 +54,54 @@ def test_confirming_facts_changes_nothing_unless_it_changes_exactly_one_complain
         admin.execute("DELETE FROM app.complaints WHERE body = 'a second complaint'")
         admin.execute("ALTER TABLE app.complaints ADD CONSTRAINT complaints_one_per_case UNIQUE (case_id)")
         admin.commit()
+
+
+def forced(conn) -> bool:
+    return conn.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'app.complaints'::regclass").fetchone()[0]
+
+
+def test_migrating_a_database_with_two_complaints_for_a_case_names_the_case(admin_dsn, seeded, monkeypatch, tmp_path):
+    """In a database of its own, migrated up to 016 and seeded, a case is given a second complaint; 017 then refuses
+    with the case's id, and once the duplicate is gone it applies. Row-level security is forced on complaints
+    throughout."""
+    import shutil
+
+    from conftest import WORLD_PATH
+
+    from casewarden.migrate import MIGRATIONS, apply, create_roles
+    from casewarden.seed import seed
+
+    name = "casewarden_duplicate_complaints"
+    with psycopg.connect(admin_dsn, autocommit=True) as conn:
+        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        conn.execute(f"CREATE DATABASE {name}")
+    monkeypatch.setenv("CW_DB_NAME", name)
+    dsn = psycopg.conninfo.make_conninfo(admin_dsn, dbname=name)
+    before_017 = tmp_path / "migrations"
+    before_017.mkdir()
+    for path in sorted(MIGRATIONS.glob("*.sql")):
+        if path.name < "017":
+            shutil.copy(path, before_017)
+    try:
+        with psycopg.connect(dsn) as conn:
+            with conn.transaction():
+                create_roles(conn)
+                apply(conn, before_017)
+        seed(WORLD_PATH, "hash", dsn)
+        with psycopg.connect(dsn) as conn:
+            case = conn.execute("SELECT case_id FROM app.complaints LIMIT 1").fetchone()[0]
+            conn.execute(SECOND, (uuid.uuid4(), case, date(2026, 9, 21)))
+            conn.commit()
+            with pytest.raises(psycopg.errors.RaiseException, match=f"case {case} has more than one complaint"):
+                with conn.transaction():
+                    apply(conn)
+            assert forced(conn)
+            conn.execute("DELETE FROM app.complaints WHERE body = 'a second complaint'")
+            conn.commit()
+            with conn.transaction():
+                assert apply(conn) == ["017_one_complaint_per_case.sql"]
+            assert forced(conn)
+            assert conn.execute("SELECT 1 FROM pg_constraint WHERE conname = 'complaints_one_per_case'").fetchone()
+    finally:
+        with psycopg.connect(admin_dsn, autocommit=True) as conn:
+            conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
