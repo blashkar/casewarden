@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -141,3 +142,31 @@ def test_ci_tests_against_the_same_database_image_as_the_stack():
     ci = set(re.findall(ref, (REPO / ".github" / "workflows" / "ci.yml").read_text()))
     stack = set(re.findall(ref, (REPO / "compose.yaml").read_text()))
     assert len(stack) == 1 and ci == stack, (ci, stack)
+
+
+def test_the_python_cooldown_is_a_rolling_week_that_dependabot_matches():
+    """A fixed date would let no update through once it is past; Dependabot proposes only what uv will lock."""
+    import tomllib
+
+    from casewarden.config import REPO
+
+    uv = tomllib.loads((REPO / "services" / "agent" / "pyproject.toml").read_text())["tool"]["uv"]
+    assert uv["exclude-newer"] == "1 week"
+    lock = (REPO / "services" / "agent" / "uv.lock").read_text()
+    assert 'exclude-newer-span = "P1W"' in lock
+    dependabot = (REPO / ".github" / "dependabot.yml").read_text()
+    uv_entry = dependabot.split("package-ecosystem: uv", 1)[1].split("package-ecosystem:", 1)[0]
+    assert "cooldown: { default-days: 7 }" in uv_entry
+
+
+def test_the_browser_suite_uses_the_playwright_image_of_its_playwright_version():
+    """The pinned image holds the browsers of one Playwright release; another @playwright/test cannot launch them."""
+    from casewarden.config import REPO
+
+    package = json.loads((REPO / "apps" / "web" / "package.json").read_text())
+    version = package["devDependencies"].get("@playwright/test") or package["dependencies"]["@playwright/test"]
+    image = r"mcr\.microsoft\.com/playwright:v([0-9.]+)-\w+@sha256:[0-9a-f]{64}"
+    images = re.findall(image, (REPO / "Makefile").read_text())
+    assert images == [version], (images, version)
+    lock = (REPO / "apps" / "web" / "pnpm-lock.yaml").read_text()
+    assert f"playwright-core@{version}:" in lock and f"'@playwright/test@{version}':" in lock

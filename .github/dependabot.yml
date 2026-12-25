@@ -1,15 +1,26 @@
 # Weekly update pull requests, grouped per ecosystem so each week is one reviewable change. Every update goes
-# through the same CI and review as any other pull request.
+# through the same CI and review as any other pull request. Cooldowns apply to version updates only: Dependabot
+# opens security updates at once.
 version: 2
 updates:
+  # The cooldown matches tool.uv exclude-newer ("1 week") in pyproject.toml, so every update it proposes can be
+  # locked; a guard test keeps the two equal.
   - package-ecosystem: uv
     directory: /services/agent
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups: { python: { patterns: ["*"] } }
+  # The browser suite runs in the Playwright image pinned in the Makefile, which holds the browsers of one
+  # Playwright version. @playwright/test moves with that image, by hand, never on its own; a guard test keeps
+  # the two equal.
   - package-ecosystem: npm
     directory: /apps/web
     schedule: { interval: weekly }
     groups: { web: { patterns: ["*"] } }
+    ignore:
+      - dependency-name: "@playwright/test"
+      - dependency-name: playwright
+      - dependency-name: playwright-core
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
