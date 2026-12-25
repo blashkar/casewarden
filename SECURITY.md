@@ -56,10 +56,13 @@ the fork's own, is in `dumps` or `loads`. casewarden calls neither function, and
   `LANGSMITH_TRACING=false`. The LangGraph SDK (a client for a hosted LangGraph server) and the LangGraph Postgres
   store are not used.
 
-`test_no_request_reaches_meteorjson` (`services/agent/tests/test_api.py`) pins this. It makes every meteorjson entry
-point raise, including names other modules bound from it (the libraries import it as `orjson`), and drives a
-complaint run from start to approval and a policy question through the API. Turning tracing on, adopting the
-LangGraph store or SDK, or using `ORJSONResponse` would make the advisories reachable: do none of these.
+`tests/test_meteorjson_guard.py` pins this. It records every call of a meteorjson function, through its module and
+any name another module bound from it (the libraries import it as `orjson`), and lets the real function run, so a
+call a library swallows is recorded too. `test_no_flow_reaches_meteorjson` drives a complaint run from start to
+approval, a pipeline and an agent question through the API, and both MCP tools, and finds the record empty. Its
+positive control turns LangSmith tracing on, against a local endpoint that refuses connections: the same flows then
+leave calls in the record, so the test can see the path it rules out. Turning tracing on, adopting the LangGraph store
+or SDK, or using `ORJSONResponse` would make the advisories reachable: do none of these.
 
 Look at this again by the review date, and before 2027-05-31 in any case, when the fork's support ends. The
 advisory databases do not list meteorjson, so the weekly audit reports none of these: look at the fork's own
