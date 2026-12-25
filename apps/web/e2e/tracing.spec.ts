@@ -31,29 +31,36 @@ test("one trace spans the web server's call, the API request and the step it sta
   const runId = new URL(page.url()).pathname.split("/").pop() ?? "";
   expect(runId).toMatch(/^[0-9a-f-]{36}$/);
 
-  // Both services batch their exports for a few seconds.
+  // Both services batch their exports for a few seconds, and a span is exported when it ends: the server action's
+  // span ends after the call it makes. So the poll waits until every span the test relies on has arrived.
+  const STEP_SPANS = ["node.classify", "node.confirm_facts", "model.extract_facts"];
   let trace: Span[] = [];
+  const complete = (t: Span[]) => {
+    const call = t.find((s) => s.service === "casewarden-web" && s.name === "agent POST /complaints");
+    const request = t.find((s) => s.service === "casewarden-api" && s.attributes["http.route"] === "/complaints");
+    const steps = new Set(t.filter((s) => s.service === "casewarden-api").map((s) => s.name));
+    return {
+      // The web server's call is the API request's parent, and the call itself sits under the server action's span.
+      call: Boolean(call),
+      requestUnderCall: Boolean(call && request && request.parent_span_id === call.span_id),
+      callUnderAction: Boolean(
+        call && t.some((s) => s.service === "casewarden-web" && s.span_id === call.parent_span_id),
+      ),
+      // The step ran on a worker thread after the request answered, and is still in the same trace.
+      steps: STEP_SPANS.every((name) => steps.has(name)),
+    };
+  };
   await expect
     .poll(
       async () => {
         const all = await spans();
         const step = all.find((s) => s.name === "node.confirm_facts" && s.attributes["casewarden.run_id"] === runId);
         trace = step ? all.filter((s) => s.trace_id === step.trace_id) : [];
-        return trace.some((s) => s.service === "casewarden-web" && s.name === "agent POST /complaints");
+        return complete(trace);
       },
       { timeout: 30_000, intervals: [1_000] },
     )
-    .toBe(true);
-
-  const call = trace.find((s) => s.service === "casewarden-web" && s.name === "agent POST /complaints");
-  const request = trace.find((s) => s.service === "casewarden-api" && s.attributes["http.route"] === "/complaints");
-  expect(call && request).toBeTruthy();
-  // The web server's call is the API request's parent, and the call itself sits under the server action's span.
-  expect(request?.parent_span_id).toBe(call?.span_id);
-  expect(trace.some((s) => s.service === "casewarden-web" && s.span_id === call?.parent_span_id)).toBe(true);
-  // The step ran on a worker thread after the request answered, and is still in the same trace.
-  const names = new Set(trace.filter((s) => s.service === "casewarden-api").map((s) => s.name));
-  for (const name of ["node.classify", "node.confirm_facts", "model.extract_facts"]) expect(names).toContain(name);
+    .toEqual({ call: true, requestUnderCall: true, callUnderAction: true, steps: true });
 
   // Ids, codes, statuses and counts only: no complaint text, user name, token or cookie.
   const everything = JSON.stringify(trace);
