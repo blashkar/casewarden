@@ -200,3 +200,13 @@ def test_every_check_ci_runs_on_a_pull_request_is_required_to_merge():
     ruleset = json.loads((REPO / ".github" / "rulesets" / "protect-main.json").read_text())
     checks = next(r for r in ruleset["rules"] if r["type"] == "required_status_checks")["parameters"]
     assert {c["context"] for c in checks["required_status_checks"]} == names
+
+
+def test_the_ask_form_states_the_services_question_limits():
+    """The form's maxLength and its message about a refused question use the same limits as the service."""
+    from casewarden.config import REPO
+    from casewarden.limits import QUESTION_MAX, QUESTION_MIN
+
+    labels = (REPO / "apps" / "web" / "lib" / "labels.ts").read_text()
+    assert f"export const QUESTION_MIN = {QUESTION_MIN};" in labels
+    assert f"export const QUESTION_MAX = {QUESTION_MAX};" in labels

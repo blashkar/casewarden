@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import { ask, type AskState } from "./actions";
+import { QUESTION_MAX, QUESTION_MIN } from "@/lib/labels";
 import { Quotes } from "./quotes";
 
 /** `today` (YYYY-MM-DD, from the server) is the as-of date until the user picks another. */
@@ -12,7 +13,7 @@ export function AskForm({ today }: { today: string }) {
       <h2>Ask about policy</h2>
       <form action={action}>
         <label htmlFor="question">Question</label>
-        <textarea id="question" name="question" rows={2} required minLength={3} />
+        <textarea id="question" name="question" rows={2} required minLength={QUESTION_MIN} maxLength={QUESTION_MAX} />
         <div className="row">
           <div>
             <label htmlFor="as_of">As of</label>

@@ -12,3 +12,17 @@ describe("waiting for the agent service", () => {
     }
   });
 });
+
+describe("error answers", () => {
+  it("are reported by their code, and a validation error by one code", async () => {
+    const { errorCode } = await import("../lib/agent");
+    expect(errorCode(409, { detail: "run_busy" })).toBe("run_busy");
+    expect(errorCode(409, { detail: "refused", rule: "the author may not approve their own draft" })).toBe(
+      "the author may not approve their own draft",
+    );
+    expect(errorCode(422, { detail: [{ type: "value_error", loc: ["body", "question"], msg: "..." }] })).toBe(
+      "invalid_input",
+    );
+    expect(errorCode(500, "not json")).toBe("error");
+  });
+});

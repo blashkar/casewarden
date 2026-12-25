@@ -91,10 +91,17 @@ async function call<T>(
   }
   answered(res.status);
   if (!res.ok) {
-    // Problem is every error body the service declares; a request validation error has a list in `detail`.
-    const body = (await res.json().catch(() => ({}))) as Partial<Problem> | { detail?: unknown; rule?: undefined };
-    throw new AgentError(res.status, body.rule ?? (typeof body.detail === "string" ? body.detail : "error"));
+    throw new AgentError(res.status, errorCode(res.status, await res.json().catch(() => ({}))));
   }
   if (res.status === 204) return undefined as T; // no content: a check that passed, a session ended
   return (await res.json()) as T;
+}
+
+/** The code an error answer is reported by. Problem is every error body the service declares; a request validation
+ * error (422) has a list in `detail` and is reported as `invalid_input`, since its messages are not for the page. */
+export function errorCode(status: number, body: unknown): string {
+  const b = (body ?? {}) as Partial<Problem> | { detail?: unknown; rule?: unknown };
+  if (typeof b.rule === "string") return b.rule;
+  if (typeof b.detail === "string") return b.detail;
+  return status === 422 ? "invalid_input" : "error";
 }

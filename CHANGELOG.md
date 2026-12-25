@@ -99,7 +99,16 @@ the database schema or a retrieval config's hash.
 - **Starting the stack again keeps its data.** The one-shot setup migrates at every start but seeds only an empty
   database (`casewarden-seed --if-empty`), so runs, letters and the audit trail survive `make up`. Replacing the
   data is explicit: `make reset`, or `casewarden-seed` without the flag; `make e2e` still reseeds.
-
+- **A case has one complaint.** Migration 017 adds a unique constraint on `complaints.case_id`, and refuses to apply,
+  naming the case, if a database already holds two complaints for one; keep one, then migrate again. Confirming
+  facts checks that it changed exactly that one complaint inside its transaction, so otherwise nothing changes and
+  the run is not found.
+- **MCP inputs have the API's limits.** A question, or a search query, is 3 to 2000 characters over both interfaces,
+  at least 3 of them besides surrounding whitespace, with no NUL character and no lone surrogate, from one
+  definition (`casewarden.limits`). The API answers `422` without echoing the text, and the ask form says what the
+  limits are; an MCP call is refused with a tool error beginning `invalid_input`, before the rate-limit count, a
+  question slot or any write. The MCP server sets the SDK's token resource check explicitly, since its verifier
+  already checks the token's audience.
 - **Slow questions no longer hold up other users.** Each process answers at most `CW_QUESTION_WORKERS` (default 4,
   and at least 2) questions at once, over the API and over MCP (searches included); one more answers `503
   at_capacity` with nothing recorded, and the ask form says so. One user may have at most `CW_QUESTIONS_PER_USER`

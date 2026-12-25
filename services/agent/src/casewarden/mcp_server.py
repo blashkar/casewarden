@@ -23,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from . import retrieval, telemetry
+from .limits import InvalidInput, check_question
 from .service import AtCapacity, QuestionsUnderWay, Service
 from .tokens import AUDIENCE, TokenError, VerifyKeys, verify
 
@@ -59,9 +60,11 @@ def caller() -> str:
 
 @contextmanager
 def refusals() -> Iterator[None]:
-    """A refusal for capacity as a tool error whose text begins with its code. Nothing was recorded either way."""
+    """A refusal as a tool error whose text begins with its code. Nothing was recorded in any case."""
     try:
         yield
+    except InvalidInput as e:
+        raise ToolError(f"invalid_input: {e}") from e
     except QuestionsUnderWay as e:
         raise ToolError(
             "own_questions_under_way: your other questions are still being answered; ask once one has finished"
@@ -79,7 +82,12 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
         instructions="Policy search and questions, limited to what the authenticated user may read.",
         token_verifier=JwtVerifier(verify_keys),
         auth=AuthSettings(
-            issuer_url=AnyHttpUrl(url), resource_server_url=AnyHttpUrl(url), required_scopes=["casewarden"]
+            issuer_url=AnyHttpUrl(url),
+            resource_server_url=AnyHttpUrl(url),
+            required_scopes=["casewarden"],
+            # JwtVerifier already refuses a token whose audience is not exactly "agent" (tokens.verify), and every
+            # token it accepts is reported for this server, so the SDK's own resource check would add nothing.
+            validate_token_resource=False,
         ),
     )
 
@@ -103,6 +111,8 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
         )
     )
     def search_policies(query: str, as_of: date, limit: int = 5) -> list[dict[str, Any]]:
+        with refusals():
+            check_question("query", query)
         check_as_of(as_of)
         uid = caller()
         service.take_call(uid)
@@ -116,6 +126,8 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
 
     @server.tool(description="Answer a policy question from documents you may read; returns verified quotes.")
     def ask_policy_question(question: str, as_of: date) -> dict[str, Any]:
+        with refusals():
+            check_question("question", question)
         check_as_of(as_of)
         uid = caller()
         with refusals():
