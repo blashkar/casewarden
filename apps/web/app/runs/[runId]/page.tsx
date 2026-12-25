@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { agent, AgentError } from "@/lib/agent";
 import { casePath, runPath, uuidOrThrow } from "@/lib/ids";
-import { COMPLAINT_TYPES, OVERLOADED, RUN_STATUS } from "@/lib/labels";
+import { COMPLAINT_TYPES, LETTER_PENDING, LETTER_STATUS, OVERLOADED, RUN_STATUS } from "@/lib/labels";
 import { currentUser } from "@/lib/session";
 import type { CaseDetail, Draft, Facts, RunStatus } from "@/lib/types";
 import { Complaint } from "../../complaint";
@@ -67,10 +67,14 @@ export default async function Run({
   const retryable = (run.status === "stopped" || run.status === "running") && !run.waiting_for && !run.in_progress;
   return (
     <>
-      {run.in_progress && <Follow />}
+      {/* Also while the dispatcher has the letter, so the page shows it sent without a reload. */}
+      {(run.in_progress || LETTER_PENDING.has(run.letter_status ?? "")) && <Follow />}
       <section>
         <h1>Complaint run</h1>
         <p data-testid="run-status" role="status">{status}</p>
+        {run.letter_status && (
+          <p data-testid="letter-status">Letter: {LETTER_STATUS[run.letter_status] ?? run.letter_status}</p>
+        )}
         {run.case_id && <a href={`/cases/${run.case_id}`}>Open the case</a>}
       </section>
       {refused && WORKING.has(refused) && <section>This run is still working; refresh in a moment.</section>}

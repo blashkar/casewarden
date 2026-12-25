@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { CASES, draftReply, signIn, watchConsole } from "./helpers";
 
-test("manager: reads the draft and approves it; it is queued", async ({ page }) => {
+test("manager: reads the draft and approves it; it is queued, and the dispatcher sends it", async ({ page }) => {
   const problems = watchConsole(page);
   await signIn(page, "Sam Okafor");
   const run = await draftReply(page, CASES.maria);
@@ -11,6 +11,11 @@ test("manager: reads the draft and approves it; it is queued", async ({ page }) 
   await page.getByRole("button", { name: "Approve and queue" }).click();
   await expect(page.getByTestId("run-status")).toHaveText("Approved and queued for sending");
   await expect(page.getByRole("button", { name: "Approve and queue" })).toHaveCount(0);
+  // The stack's dispatcher claims it and hands it to the local demo sender; the page follows it without a reload.
+  await expect(page.getByTestId("letter-status")).toHaveText(
+    "Letter: Sent (local demo: written to a file, not delivered)",
+    { timeout: 30_000 },
+  );
   expect(problems).toEqual([]);
 });
 

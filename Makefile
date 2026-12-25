@@ -14,7 +14,8 @@ help:
 hooks:
 	git config core.hooksPath .githooks
 
-# The whole stack: Postgres, setup (migrate, world, seed), API :8100, MCP :8200, web :3000, all on loopback.
+# The whole stack: Postgres, setup (migrate, world, seed an empty database), API :8100, MCP :8200, dispatcher,
+# web :3000, all on loopback. Starting it again keeps the stored data; `make reset` replaces it.
 # The agent-token key pair in .env, made on first run (docs/adr/0013); an existing key is never replaced.
 keys:
 	scripts/ensure-agent-keys.sh
@@ -104,7 +105,7 @@ E2E_ENV = -e CI -e POSTGRES_PASSWORD -e CW_WEB_SESSION_SECRET -e CW_WEB_URL=http
 # The browser suite acts quickly as a few users, so its stack runs with a rate limit it cannot reach.
 e2e: keys
 	CW_RATE_LIMIT=$${E2E_RATE_LIMIT:-10000} CW_OTLP_ENDPOINT=$(E2E_OTLP) docker compose --profile e2e up -d --wait
-	docker compose run --rm setup > /dev/null
+	docker compose run --rm setup casewarden-seed > /dev/null
 	set -a; [ -f .env ] && . ./.env; set +a; \
 	docker run --rm --network casewarden_default --ipc=host $(E2E_ENV) -v "$$PWD/apps/web":/work -w /work \
 		$(PLAYWRIGHT_IMAGE) npx playwright test $(E2E_ARGS)

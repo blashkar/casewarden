@@ -308,7 +308,9 @@ text already sent to a model, and the gap between a verified quote and the reaso
 
 Built (v0.2.0; see the [changelog](CHANGELOG.md)):
 - the database layer, the retrieval pipeline, both question workflows and the complaint workflow;
-- the HTTP API, the MCP server and the dispatcher;
+- the HTTP API, the MCP server, and the dispatcher as a service of its own in the stack, which sends approved
+  letters through a local demo sender (each letter is written to a file in its container; nothing is delivered),
+  with the letter's status on the run page;
 - the TypeScript web front end, with browser tests;
 - a one-command local stack, OpenTelemetry tracing with content off, one trace from the web server's action through
   the API request and its background step to each model call (W3C trace context), exported only to an OTLP
@@ -324,7 +326,8 @@ change and weekly; and Dependabot proposes grouped dependency updates weekly. Se
 report a vulnerability.
 
 Not built yet:
-- the pre-registered held-out evaluation, with its blind hand audit.
+- the pre-registered held-out evaluation, with its blind hand audit;
+- a sender that delivers letters (mail or print); the dispatcher's only sender is the local demo.
 
 ## Licence
 

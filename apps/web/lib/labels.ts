@@ -15,6 +15,18 @@ export const RUN_STATUS: Record<string, string> = {
   failed: "Failed",
 };
 
+/** Where the dispatcher has got with an approved letter. In the local stack the sender is a demo: nothing leaves. */
+export const LETTER_STATUS: Record<string, string> = {
+  queued: "Queued for sending",
+  sending: "Being sent",
+  sent: "Sent (local demo: written to a file, not delivered)",
+  held: "Held: no longer valid to send, so not sent",
+  failed: "Failed to send; with a person",
+};
+
+/** Letters the dispatcher has not finished with yet. */
+export const LETTER_PENDING = new Set(["queued", "sending"]);
+
 /** The service had no connection free for the request. Part of it may already have been saved, so this never says
  * that nothing changed. */
 export const OVERLOADED = "The service is overloaded; reload the page to see what was saved, then try again if needed.";

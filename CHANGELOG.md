@@ -9,6 +9,13 @@ the database schema or a retrieval config's hash.
 
 ### Added
 
+- **The dispatcher runs in the stack.** `casewarden-dispatcher` is a long-running service with its own container,
+  holding only the `cw_dispatch` password. It makes a pass every `CW_DISPATCH_INTERVAL_SECONDS` (default 5),
+  finishes the pass under way before it stops, and is healthy while its passes reach the database. Its only sender
+  is a local demo (`CW_SENDER=demo`, which it refuses to start without) that writes each letter to a file in the
+  container, once per idempotency key, and delivers nothing. The run page shows the letter's status (`letter_status`
+  on `GET /runs/{id}`) and follows it until it is sent, held or failed.
+
 - **Injected-letter study** (`make injection`): instructions planted in call notes and complaints, against both
   workflows, with the fake and the local model, reported as rates in the threat model, and a regression test for
   each attack against a model that obeys it.
@@ -66,6 +73,10 @@ the database schema or a retrieval config's hash.
   out, the page says the run is still working, never that it was refused (ADR-0009).
 
 ### Fixed
+
+- **Starting the stack again keeps its data.** The one-shot setup migrates at every start but seeds only an empty
+  database (`casewarden-seed --if-empty`), so runs, letters and the audit trail survive `make up`. Replacing the
+  data is explicit: `make reset`, or `casewarden-seed` without the flag; `make e2e` still reseeds.
 
 - **Slow questions no longer hold up other users.** Each process answers at most `CW_QUESTION_WORKERS` (default 4,
   and at least 2) questions at once, over the API and over MCP (searches included); one more answers `503

@@ -1,6 +1,7 @@
 # The whole local stack: `make up`. Every port is published on the host's loopback only.
 # Secrets come from .env (see .env.example), and each service gets only the ones it needs: only setup holds
-# the admin and owner passwords; api and mcp connect as cw_app and cw_checkpoint; web holds no database password.
+# the admin and owner passwords; api and mcp connect as cw_app and cw_checkpoint; the dispatcher as cw_dispatch;
+# web holds no database password.
 # scripts/check-compose-secrets.sh enforces this. The model is the fake unless CW_MODEL=ollama is set there, in which
 # case the services reach Ollama on the host.
 name: casewarden
@@ -36,7 +37,8 @@ services:
       timeout: 3s
       retries: 30
 
-  # One shot: roles and migrations, the synthetic world, and the seed. Safe to rerun.
+  # One shot, at every start: roles and migrations, the synthetic world, and the seed for an empty database only, so
+  # starting the stack again keeps its runs, letters and audit trail. Replacing the data is explicit: make reset.
   setup:
     <<: *agent
     environment:
@@ -62,7 +64,7 @@ services:
       CW_CHECKPOINT_PASSWORD: ${CW_CHECKPOINT_PASSWORD:?set it in .env}
       CW_DISPATCH_PASSWORD: ${CW_DISPATCH_PASSWORD:?set it in .env}
       CW_AUDIT_PASSWORD: ${CW_AUDIT_PASSWORD:?set it in .env}
-    command: ["sh", "-c", "casewarden-migrate && python /repo/corpus/generate.py && casewarden-seed"]
+    command: ["sh", "-c", "casewarden-migrate && python /repo/corpus/generate.py && casewarden-seed --if-empty"]
     depends_on:
       db: { condition: service_healthy }
     restart: "no"
@@ -88,6 +90,27 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+
+  # The letter dispatcher, as cw_dispatch alone: it holds no other password and no key. Its sender is the local
+  # demo, which writes each letter to a file in the container (/repo/.cache/demo-outbox) and delivers nothing.
+  dispatcher:
+    <<: *agent
+    environment:
+      CW_DB_HOST: db
+      CW_DB_PORT: "5432"
+      CW_DISPATCH_PASSWORD: ${CW_DISPATCH_PASSWORD:?set it in .env}
+      CW_SENDER: demo
+      CW_DISPATCH_INTERVAL_SECONDS: ${CW_DISPATCH_INTERVAL_SECONDS:-5}
+    command: ["casewarden-dispatcher"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    # Healthy while its passes reach the database; a stop lets the pass under way finish.
+    healthcheck:
+      test: ["CMD", "casewarden-dispatcher", "--check"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    stop_grace_period: 30s
 
   mcp:
     <<: *agent
