@@ -170,3 +170,17 @@ def test_the_browser_suite_uses_the_playwright_image_of_its_playwright_version()
     assert images == [version], (images, version)
     lock = (REPO / "apps" / "web" / "pnpm-lock.yaml").read_text()
     assert f"playwright-core@{version}:" in lock and f"'@playwright/test@{version}':" in lock
+
+
+def test_dependabot_holds_back_playwright_version_updates_but_not_its_security_updates():
+    """An ignore rule without update types also stops security updates; with them, it limits version updates only."""
+    import yaml
+
+    from casewarden.config import REPO
+
+    config = yaml.safe_load((REPO / ".github" / "dependabot.yml").read_text())
+    npm = next(u for u in config["updates"] if u["package-ecosystem"] == "npm")
+    rules = {r["dependency-name"]: r for r in npm["ignore"]}
+    assert set(rules) == {"@playwright/test", "playwright", "playwright-core"}
+    every = {"version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"}
+    assert all(set(r.get("update-types", [])) == every for r in rules.values()), rules

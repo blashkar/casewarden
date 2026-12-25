@@ -47,9 +47,10 @@ raise, including names other modules bound from it, and drives a complaint run f
 question through the API. Turning tracing on, adopting the LangGraph store or SDK, or using `ORJSONResponse` would
 make the advisories reachable: do none of these until orjson is fixed. When a fixed release exists, Dependabot
 opens a security update for it at once (its cooldown applies to version updates only). Until the release is a week
-old, uv's cooldown (`exclude-newer = "1 week"`) excludes it: let it in for orjson alone with
-`exclude-newer-package = { orjson = false }` in `services/agent/pyproject.toml`, relock, and remove that line once
-the release is older than a week. Then this section goes.
+old, uv's cooldown (`exclude-newer = "1 week"`) excludes it: let it in by name with
+`exclude-newer-package = { orjson = false }` in `services/agent/pyproject.toml`, adding an entry for each release
+the fix needs that is also newer than a week (a release of one package often needs new releases of its siblings),
+relock, and remove the entries once those releases are a week old. Then this section goes.
 
 ## Reporting a vulnerability
 

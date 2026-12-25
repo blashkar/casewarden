@@ -12,15 +12,18 @@ updates:
     groups: { python: { patterns: ["*"] } }
   # The browser suite runs in the Playwright image pinned in the Makefile, which holds the browsers of one
   # Playwright version. @playwright/test moves with that image, by hand, never on its own; a guard test keeps
-  # the two equal.
+  # the two equal. The rules name update types, which limit version updates only, so a security update can open.
   - package-ecosystem: npm
     directory: /apps/web
     schedule: { interval: weekly }
     groups: { web: { patterns: ["*"] } }
     ignore:
       - dependency-name: "@playwright/test"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: playwright
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
       - dependency-name: playwright-core
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

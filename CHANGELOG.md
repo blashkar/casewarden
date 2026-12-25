@@ -19,12 +19,12 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
-- **Python dependency updates can arrive again.** uv's cooldown is a rolling week (`exclude-newer = "1 week"`)
-  instead of a fixed date, and Dependabot's uv updates wait the same seven days, so each one it proposes can be
-  locked. Security updates are not delayed; a fixed release newer than a week is let in for its package alone with
-  `exclude-newer-package` (SECURITY.md). `@playwright/test` moves only with the Playwright image pinned in the
-  Makefile, and guard tests keep both pairs equal.
-
+- **Python dependency updates arrive through a rolling cooldown.** uv resolves releases at least a week old
+  (`exclude-newer = "1 week"`) instead of before a fixed date, and Dependabot's uv updates wait the same seven days,
+  so each one it proposes can be locked. Security updates are not delayed; a fixed release newer than a week, and
+  any equally new release it needs, is let in by name with `exclude-newer-package` (SECURITY.md).
+  `@playwright/test` moves only with the Playwright image pinned in the Makefile, and guard tests keep both pairs
+  equal.
 - **Tighter token and trace checks:** an agent token's audience must be exactly `agent` (a list that includes it is
   refused), and the attributes on a library span's links pass the same allowlist as the span's own.
 - **Browser sessions are kept on the server:** the cookie refers to a session row the agent service keeps (a 256-bit
