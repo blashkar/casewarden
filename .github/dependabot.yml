@@ -1,5 +1,5 @@
-# Weekly update pull requests, grouped per ecosystem so each week is one reviewable change. Every update goes
-# through the same CI and review as any other pull request. Cooldowns apply to version updates only: Dependabot
+# Weekly update pull requests, grouped per ecosystem so each week is one change to check. Every update goes
+# through the same CI and approvals as any other pull request. Cooldowns apply to version updates only: Dependabot
 # opens security updates at once.
 version: 2
 updates:
