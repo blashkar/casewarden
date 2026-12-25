@@ -540,47 +540,57 @@ def test_a_run_is_not_handed_over_while_a_step_is_running(db, fresh, users):
 
 
 @pytest.fixture()
-def without_orjson(monkeypatch):
-    """Every way of reaching orjson's functions raises: its module and any name bound to one of them elsewhere.
+def without_meteorjson(monkeypatch):
+    """Every way of reaching meteorjson's functions raises: its module and any name bound to one of them elsewhere.
 
-    orjson is in the image only as a dependency of libraries (LangSmith, the LangGraph SDK and store) whose orjson
-    code paths casewarden does not use; SECURITY.md records why its unfixed advisories therefore do not apply."""
+    meteorjson, a fork of orjson 3.13.0, is in the image only as a dependency of libraries (LangSmith, the LangGraph
+    SDK and store) whose meteorjson code paths casewarden does not use; SECURITY.md records why the advisories
+    against orjson 3.13.0 therefore do not apply."""
     import sys
 
-    import orjson
+    import meteorjson
 
     def refused(*_a, **_k):
-        raise AssertionError("orjson was called")
+        raise AssertionError("meteorjson was called")
 
-    # By identity, whatever a module calls it (`from orjson import dumps as _dumps` included); classes (its errors,
+    # By identity, whatever a module calls it (`import meteorjson as orjson` included); classes (its errors,
     # Fragment) are not entry points.
-    entry_points = {id(v) for v in vars(orjson).values() if callable(v) and not isinstance(v, type)}
+    entry_points = {id(v) for v in vars(meteorjson).values() if callable(v) and not isinstance(v, type)}
     for module in list(sys.modules.values()):
         for name, value in list(getattr(module, "__dict__", {}).items()):
             if id(value) in entry_points:
                 monkeypatch.setattr(module, name, refused)
 
 
-def test_no_request_reaches_orjson(without_orjson, client, users, admin, seeded):
+def test_no_request_reaches_meteorjson(without_meteorjson, client, users, admin, seeded):
     test_the_complaint_flow_over_http(client, users, admin)
     q = seeded["questions"][0]
     r = client.post("/questions", json={"question": q["question"], "as_of": q["as_of"]}, headers=auth(users["sam"]))
     assert r.status_code == 200
 
 
+def test_orjson_is_not_installed():
+    """Every library that needs this JSON codec uses meteorjson; a dependency that requires orjson fails here."""
+    import importlib.util
+
+    assert importlib.util.find_spec("orjson") is None
+
+
 @pytest.fixture()
-def a_module_binding_orjson_under_another_name(monkeypatch):
+def a_module_binding_meteorjson_under_another_name(monkeypatch):
     import sys
     import types
 
-    import orjson
+    import meteorjson
 
     module = types.ModuleType("casewarden_test_alias")
-    module._encode = orjson.dumps  # type: ignore[attr-defined]
+    module._encode = meteorjson.dumps  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return module
 
 
-def test_the_orjson_guard_catches_a_renamed_binding(a_module_binding_orjson_under_another_name, without_orjson):
-    with pytest.raises(AssertionError, match="orjson was called"):
-        a_module_binding_orjson_under_another_name._encode({"a": 1})
+def test_the_meteorjson_guard_catches_a_renamed_binding(
+    a_module_binding_meteorjson_under_another_name, without_meteorjson
+):
+    with pytest.raises(AssertionError, match="meteorjson was called"):
+        a_module_binding_meteorjson_under_another_name._encode({"a": 1})

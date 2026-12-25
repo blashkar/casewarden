@@ -19,6 +19,11 @@ the database schema or a retrieval config's hash.
 
 ### Changed
 
+- **orjson is no longer installed.** LangGraph (1.3.4, checkpoint 4.4.1, Postgres checkpointer 3.3.0, SDK 0.4.17),
+  LangSmith (0.18.0) and langchain-core (1.9.5) now use meteorjson 3.13.0, a temporary fork of orjson. Its
+  advisories are not stated fixed in the fork, and stay unreachable from casewarden, as a test pins (SECURITY.md).
+  The checkpoint tables are unchanged, and runs paused before the upgrade resume after it.
+
 - **Python dependency updates arrive through a rolling cooldown.** uv resolves releases at least a week old
   (`exclude-newer = "1 week"`) instead of before a fixed date, and Dependabot's uv updates wait the same seven days,
   so each one it proposes can be locked. Security updates are not delayed; a fixed release newer than a week, and

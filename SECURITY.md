@@ -19,38 +19,47 @@ date, in `.trivyignore.yaml` and `security/dependency-ignores.yaml`.
 
 The weekly scan reports these; each has a decision here and a date by which it is looked at again.
 
-### orjson 3.13.0 (decided 2026-12-22, review by 2027-03-22)
+### meteorjson 3.13.0, in place of orjson 3.13.0 (decided 2026-12-24, review by 2027-03-22)
 
-| Advisory | Aliases | Severity | Affected function |
-|---|---|---|---|
-| PYSEC-2026-4406 | CVE-2026-120506, GHSA-x24x-6cph-g679 | Critical | `orjson.dumps` (nested arrays: out-of-bounds write) |
-| PYSEC-2026-4404 | CVE-2026-111186, GHSA-gxwc-9pfr-x84p | High | `orjson.dumps` (lists of strings then numbers) |
-| PYSEC-2026-4403 | CVE-2026-111182, GHSA-8w9h-qcf8-jg86 | High | `orjson.loads` (object-key cache collision) |
-| PYSEC-2026-4405 | CVE-2026-111189, GHSA-xx49-6mph-j9xm | — | `orjson.loads` on a `memoryview` |
+orjson is no longer installed. The libraries that used it (the LangGraph Postgres checkpointer and store, the
+LangGraph SDK, and LangSmith through LangChain) now depend on meteorjson 3.13.0, a temporary fork of orjson 3.13.0
+maintained by Trail of Bits, which commits to it until 2027-05-31. A guard test fails if orjson comes back.
 
-No release fixes them: 3.13.0 is the latest, and no earlier release avoids them all. orjson cannot be removed: the
-LangGraph Postgres checkpointer, LangSmith (through LangChain) and the LangGraph SDK require it.
+These advisories are against orjson 3.13.0, and no orjson release fixes them. The advisory databases do not list
+meteorjson, so the weekly audit reports nothing for it. That is not evidence that the fork is free of them:
+
+| Advisory | Aliases | Severity | Affected function | In meteorjson 3.13.0 |
+|---|---|---|---|---|
+| PYSEC-2026-4406 | CVE-2026-120506, GHSA-x24x-6cph-g679 | Critical | `dumps` (nested arrays: out-of-bounds write) | Not stated as fixed |
+| PYSEC-2026-4404 | CVE-2026-111186, GHSA-gxwc-9pfr-x84p | High | `dumps` (lists of strings then numbers) | Not stated as fixed |
+| PYSEC-2026-4403 | CVE-2026-111182, GHSA-8w9h-qcf8-jg86 | High | `loads` (object-key cache collision) | Its changelog lists a matching fix, without naming the advisory |
+| PYSEC-2026-4405 | CVE-2026-111189, GHSA-xx49-6mph-j9xm | — | `loads` on a `memoryview` | Not stated as fixed |
+
+They are treated as present in meteorjson until its maintainers say otherwise.
 
 **Assessment: not reachable from casewarden, so kept, not ignored.** casewarden calls neither function, and
 neither do the code paths it uses:
 
 - Requests are parsed by FastAPI with the standard library and Pydantic; responses are not `ORJSONResponse`.
-- Checkpoints are serialised by LangGraph's `JsonPlusSerializer`, which uses ormsgpack, not orjson. psycopg's JSON
-  handling uses the standard library.
-- The MCP server is served through the same service, without orjson.
-- LangSmith uses orjson only to send traces. Tracing is off: nothing configures it, and the agent image sets
+- Checkpoints are serialised by LangGraph's `JsonPlusSerializer`, which uses ormsgpack, not meteorjson. psycopg's
+  JSON handling uses the standard library.
+- The MCP server is served through the same service, without meteorjson.
+- LangSmith uses meteorjson only to send traces. Tracing is off: nothing configures it, and the agent image sets
   `LANGSMITH_TRACING=false`. The LangGraph SDK (a client for a hosted LangGraph server) and the LangGraph Postgres
   store are not used.
 
-`test_no_request_reaches_orjson` (`services/agent/tests/test_api.py`) pins this. It makes every orjson entry point
-raise, including names other modules bound from it, and drives a complaint run from start to approval and a policy
-question through the API. Turning tracing on, adopting the LangGraph store or SDK, or using `ORJSONResponse` would
-make the advisories reachable: do none of these until orjson is fixed. When a fixed release exists, Dependabot
-opens a security update for it at once (its cooldown applies to version updates only). Until the release is a week
-old, uv's cooldown (`exclude-newer = "1 week"`) excludes it: let it in by name with
-`exclude-newer-package = { orjson = false }` in `services/agent/pyproject.toml`, adding an entry for each release
+`test_no_request_reaches_meteorjson` (`services/agent/tests/test_api.py`) pins this. It makes every meteorjson entry
+point raise, including names other modules bound from it (the libraries import it as `orjson`), and drives a
+complaint run from start to approval and a policy question through the API. Turning tracing on, adopting the
+LangGraph store or SDK, or using `ORJSONResponse` would make the advisories reachable: do none of these.
+
+Look at this again by the review date, and before 2027-05-31 in any case, when the fork's support ends. A release
+that states these advisories fixed, from meteorjson or from orjson once the libraries move back, ends this section.
+Dependabot opens a security update for a fixed release at once (its cooldown applies to version updates only). Until
+the release is a week old, uv's cooldown (`exclude-newer = "1 week"`) excludes it: let it in by name with
+`exclude-newer-package = { <package> = false }` in `services/agent/pyproject.toml`, adding an entry for each release
 the fix needs that is also newer than a week (a release of one package often needs new releases of its siblings),
-relock, and remove the entries once those releases are a week old. Then this section goes.
+relock, and remove the entries once those releases are a week old.
 
 ## Reporting a vulnerability
 
