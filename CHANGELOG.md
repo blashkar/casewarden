@@ -74,8 +74,9 @@ the database schema or a retrieval config's hash.
 ### Fixed
 
 - **MCP inputs have the API's limits.** A question, or a search query, is 3 to 2000 characters over both interfaces,
-  from one definition (`casewarden.limits`). An MCP call outside them is refused with a tool error beginning
-  `invalid_input`, before the rate-limit count, a question slot or any write. The MCP server sets the SDK's token
+  at least 3 of them besides surrounding whitespace, with no NUL character and no lone surrogate, from one
+  definition (`casewarden.limits`). The API answers `422` without echoing the text; an MCP call is refused with a
+  tool error beginning `invalid_input`, before the rate-limit count, a question slot or any write. The MCP server sets the SDK's token
   resource check explicitly, since its verifier already checks the token's audience.
 
 - **Slow questions no longer hold up other users.** Each process answers at most `CW_QUESTION_WORKERS` (default 4,

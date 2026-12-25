@@ -16,5 +16,13 @@ class InvalidInput(ValueError):
 
 
 def check_question(field: str, text: str) -> None:
+    """3 to 2000 characters, at least 3 of them once surrounding whitespace is removed, with no NUL (Postgres
+    stores none) and no lone surrogate (not text: it cannot be encoded, stored or echoed)."""
     if not QUESTION_MIN <= len(text) <= QUESTION_MAX:
         raise InvalidInput(f"{field} must be {QUESTION_MIN} to {QUESTION_MAX} characters, not {len(text)}")
+    if len(text.strip()) < QUESTION_MIN:
+        raise InvalidInput(f"{field} must have at least {QUESTION_MIN} characters besides surrounding whitespace")
+    if "\x00" in text:
+        raise InvalidInput(f"{field} must not contain a NUL character")
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+        raise InvalidInput(f"{field} must not contain a lone surrogate")
