@@ -24,6 +24,7 @@ test("home and an answer", async ({ page }) => {
   // The as-of date defaults to today; a fixed date keeps the screenshot the same from day to day.
   await expect(page.getByLabel("As of")).toHaveValue(new Date().toISOString().slice(0, 10));
   await page.getByLabel("As of").fill("2026-09-12");
+  await page.getByLabel("As of").blur(); // no focus ring in the screenshot
   await shot(page, "home");
   await ask(page, "What is the most the bank reimburses for a single instant transfer scam?");
   await expect(
