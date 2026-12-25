@@ -7,7 +7,7 @@ FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eee
 RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/* && python -m pip uninstall -y pip
 COPY --from=uv /uv /usr/local/bin/uv
 # LangSmith tracing stays off: the image sends no traces to a hosted service, and tracing is the only path by which
-# LangChain would serialise run data with orjson (see SECURITY.md, "Known advisories without a fix").
+# LangChain would serialise run data with meteorjson (see SECURITY.md, "Known advisories without a fix").
 ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/opt/venv CW_REPO=/repo PATH=/opt/venv/bin:$PATH \
     LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
 WORKDIR /repo/services/agent
