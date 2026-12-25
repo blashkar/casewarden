@@ -77,11 +77,15 @@ def test_migrating_a_database_with_two_complaints_for_a_case_names_the_case(admi
         conn.execute(f"CREATE DATABASE {name}")
     monkeypatch.setenv("CW_DB_NAME", name)
     dsn = psycopg.conninfo.make_conninfo(admin_dsn, dbname=name)
-    before_017 = tmp_path / "migrations"
+    # Up to 016, then up to 017: later migrations never enter this test.
+    before_017, through_017 = tmp_path / "before", tmp_path / "through"
     before_017.mkdir()
+    through_017.mkdir()
     for path in sorted(MIGRATIONS.glob("*.sql")):
         if path.name < "017":
             shutil.copy(path, before_017)
+        if path.name < "018":
+            shutil.copy(path, through_017)
     try:
         with psycopg.connect(dsn) as conn:
             with conn.transaction():
@@ -94,12 +98,12 @@ def test_migrating_a_database_with_two_complaints_for_a_case_names_the_case(admi
             conn.commit()
             with pytest.raises(psycopg.errors.RaiseException, match=f"case {case} has more than one complaint"):
                 with conn.transaction():
-                    apply(conn)
+                    apply(conn, through_017)
             assert forced(conn)
             conn.execute("DELETE FROM app.complaints WHERE body = 'a second complaint'")
             conn.commit()
             with conn.transaction():
-                assert apply(conn) == ["017_one_complaint_per_case.sql"]
+                assert apply(conn, through_017) == ["017_one_complaint_per_case.sql"]
             assert forced(conn)
             assert conn.execute("SELECT 1 FROM pg_constraint WHERE conname = 'complaints_one_per_case'").fetchone()
     finally:
