@@ -121,10 +121,10 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
         with refusals():
             view = service.ask(uid, question, as_of)
         row = service.answer_text(uid, view.answer_id) if view.answer_id and view.verify_result == "ok" else None
-        if row is None:
+        if row is None or row["abstained"]:  # an abstention returns no model text
             return {"outcome": view.outcome, "untrusted_quotes": [], "summary": None}
         with service.db.as_user(uid) as conn:
-            retrieval.record_reads(conn, uid, "mcp", {str(d) for d in row["source_document_ids"]})
+            retrieval.record_reads(conn, uid, "mcp", retrieval.answer_reads(row))
         return {
             "outcome": view.outcome,
             "untrusted_quotes": [c["quote"] for c in row["claims"]],

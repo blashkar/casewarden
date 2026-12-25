@@ -154,11 +154,26 @@ def retrieve(purpose: Purpose, as_of: Literal["question", "confirmed_event_date"
 # ---- answering ----------------------------------------------------------------------------------------------------
 
 
-def _store_answer(conn: Conn, state: RunState, user: str, attempt: int, abstain: bool, body: str, claims, docs):
+def _store_answer(
+    conn: Conn,
+    state: RunState,
+    user: str,
+    attempt: int,
+    abstain: bool,
+    body: str,
+    claims: list[dict[str, Any]],
+    context: ContextItems,
+):
+    """The answer, with the documents it cites (its sources, which the page names) and, apart from them, every
+    document whose text the model was given: its summary may repeat any of them."""
+    cited = {c["chunk_id"] for c in claims}
+    sources = sorted({h.document_id for h in context.items if h.chunk_id in cited})
+    given = sorted({h.document_id for h in context.items})
     conn.execute(
-        """INSERT INTO app.answers (id, run_id, user_id, attempt, abstained, body, claims, source_document_ids)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (run_id, attempt) DO NOTHING""",
-        (str(uuid4()), state["run_id"], user, attempt, abstain, body, Jsonb(claims), docs),
+        """INSERT INTO app.answers (id, run_id, user_id, attempt, abstained, body, claims, source_document_ids,
+                                    context_document_ids)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (run_id, attempt) DO NOTHING""",
+        (str(uuid4()), state["run_id"], user, attempt, abstain, body, Jsonb(claims), sources, given),
     )
     row = conn.execute(
         "SELECT id FROM app.answers WHERE run_id = %s AND attempt = %s", (state["run_id"], attempt)
@@ -192,9 +207,8 @@ def model_answer() -> Node:
             abstain, body, claims = True, f"model_failed:{e.kind}", []
         if abstain:
             claims = []
-        docs = sorted({h.document_id for h in context.items if h.chunk_id in {c["chunk_id"] for c in claims}})
         with _conn(runtime) as conn:
-            answer_id = _store_answer(conn, state, user, attempt, abstain, body, claims, docs)
+            answer_id = _store_answer(conn, state, user, attempt, abstain, body, claims, context)
         _fault(runtime, "model_answer:after")
         return {"answer_id": answer_id, "attempt": attempt}
 
@@ -254,9 +268,8 @@ def agent_answer(max_steps: int = 6) -> Node:
                 claims = [] if abstain else _map_claims([Claim(**c) for c in submitted.get("claims", [])], context)
             except (ValidationError, TypeError, AttributeError):  # the model's tool arguments, not our code
                 abstain, body, claims = True, "model_failed:malformed", []
-        docs = sorted({h.document_id for h in seen if h.chunk_id in {c["chunk_id"] for c in claims}})
         with _conn(runtime) as conn:
-            answer_id = _store_answer(conn, state, ctx.user_id, attempt, abstain, body, claims, docs)
+            answer_id = _store_answer(conn, state, ctx.user_id, attempt, abstain, body, claims, context)
         _fault(runtime, "agent_answer:after")
         return {"answer_id": answer_id, "attempt": attempt, "chunk_ids": [h.chunk_id for h in seen]}
 

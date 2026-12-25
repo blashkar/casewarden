@@ -2,7 +2,7 @@
   "components": {
     "schemas": {
       "Answer": {
-        "description": "The verified quotes are the answer. The model's own wording is the summary, always marked unverified: quote\nchecks prove the words exist in the source, not that the summary follows from them.",
+        "description": "The verified quotes are the answer. The model's own wording is the summary, always marked unverified: quote\nchecks prove the words exist in the source, not that the summary follows from them. An abstention has no quotes\nand no summary. `sources` names the documents the quotes come from.",
         "properties": {
           "abstained": {
             "title": "Abstained",
@@ -23,8 +23,15 @@
             "type": "array"
           },
           "summary": {
-            "title": "Summary",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
           },
           "summary_verified": {
             "const": false,
