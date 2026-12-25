@@ -126,9 +126,11 @@ show here.
 
 ## Not protected
 
-- **A library with unfixed advisories is shipped.** orjson 3.13.0 has a critical and three other advisories with no
-  fixed release. casewarden's code paths never call it, a test pins that, and LangSmith tracing (which would) is
-  off. The decision and its review date are in [SECURITY.md](../SECURITY.md#known-advisories-without-a-fix).
+- **A library with unfixed advisories is shipped.** meteorjson 3.13.0, the fork of orjson 3.13.0 in its place, is
+  not stated to fix three of orjson's four advisories (one critical), and has three medium advisories of its own,
+  none fixed; all are in its `dumps` and `loads`. casewarden's code paths never call either, a test pins that, and
+  LangSmith tracing (which would) is off. The decision and its review date are in
+  [SECURITY.md](../SECURITY.md#known-advisories-without-a-fix).
 - **A compromised agent service** can set any user id; the database trusts the service to state who is asking.
   Moving the token check into the database (or a sidecar) would close this and is not done.
 - **Text already sent to a model** cannot be recalled after a revocation. With a hosted model, it has left the
@@ -164,8 +166,9 @@ show here.
   demo login, which lets anyone pick a synthetic user, is refused in production builds.
 - **Container secrets are split, not vaulted.** In the compose stack only the one-shot setup container gets the
   database admin and owner passwords; the API and MCP get only the app and checkpointer passwords and the public
-  token keys; only the web front end gets the token signing key, and no database password
-  (`scripts/check-compose-secrets.sh`, run in CI). They are plain environment variables, not a secrets manager.
+  token keys; the dispatcher gets only the dispatch password; only the web front end gets the token signing key,
+  and no database password (`scripts/check-compose-secrets.sh`, run in CI). They are plain environment variables,
+  not a secrets manager.
 - **Flooding without a valid token, and denial of service in general.** Each user's model-calling actions are limited
   per window, across the API and the MCP server (ADR-0010), but requests without a valid token are only refused, not
   limited, and cheap routes (reading runs and cases) are not limited at all. `/health` and `/ready` need no token;
@@ -173,7 +176,9 @@ show here.
   localhost today; a deployment would limit traffic by client in front of the service.
 - **Delivery is at least once.** The dispatcher may hand the same letter to the sender twice (a crash between
   sending and marking it sent). Exactly-once delivery to the customer depends on the sender honouring the
-  idempotency key, the outbox id; the fake sender in the tests does.
+  idempotency key, the outbox id. The stack's only sender is a local demo that delivers nothing: it honours the key
+  by writing each letter to a file once, and the key's file appears only when complete, so a failed write is sent
+  again. A sender that delivers (mail or print) is not built.
 - **Short tokens and long MCP sessions**: a 60-second token suits a web request. An MCP client is expected to get a
   fresh token from the web app for each call rather than hold a long-lived one; the token lifetime is not raised
   to suit long sessions.

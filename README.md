@@ -246,7 +246,8 @@ with the fake model, and `make injection INJECTION_MODEL=ollama` with the local 
 
 The stored vectors record the embedding model that made them, and the API, the MCP server and evaluation runs
 refuse to start if it differs from `CW_EMBEDDER`; after changing the embedder, re-seed with `make reset` (or
-`docker compose run --rm setup` for the stack).
+`docker compose run --rm setup casewarden-seed` for the stack: starting the stack alone seeds only an empty
+database).
 
 Tokens last 60 seconds by design. A web front end mints one per request for its logged-in user; an MCP client
 should get a fresh token for each call rather than hold one. They are Ed25519-signed: the web server holds the
@@ -308,7 +309,9 @@ text already sent to a model, and the gap between a verified quote and the reaso
 
 Built (v0.2.0; see the [changelog](CHANGELOG.md)):
 - the database layer, the retrieval pipeline, both question workflows and the complaint workflow;
-- the HTTP API, the MCP server and the dispatcher;
+- the HTTP API, the MCP server, and the dispatcher as a service of its own in the stack, which sends approved
+  letters through a local demo sender (each letter is written to a file in its container; nothing is delivered),
+  with the letter's status on the run page;
 - the TypeScript web front end, with browser tests;
 - a one-command local stack, OpenTelemetry tracing with content off, one trace from the web server's action through
   the API request and its background step to each model call (W3C trace context), exported only to an OTLP
@@ -324,7 +327,8 @@ change and weekly; and Dependabot proposes grouped dependency updates weekly. Se
 report a vulnerability.
 
 Not built yet:
-- the pre-registered held-out evaluation, with its blind hand audit.
+- the pre-registered held-out evaluation, with its blind hand audit;
+- a sender that delivers letters (mail or print); the dispatcher's only sender is the local demo.
 
 ## Licence
 

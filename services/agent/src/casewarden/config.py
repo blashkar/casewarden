@@ -81,6 +81,15 @@ class Settings:
     )
     # Connections each pool keeps beyond one per question and step, for status reads, handoffs and session checks.
     spare_connections: int = field(default_factory=lambda: int(_env("CW_DB_SPARE_CONNECTIONS", "4")))
+    # The letter dispatcher (casewarden-dispatcher). The only sender is the local demo, which delivers nothing; it
+    # must be chosen by name.
+    sender: str = field(default_factory=lambda: _env("CW_SENDER", ""))
+    # In the service user's own cache directory (a private tmpfs in the containers), never a shared temp directory.
+    demo_outbox: str = field(default_factory=lambda: _env("CW_DEMO_OUTBOX", str(REPO / ".cache" / "demo-outbox")))
+    dispatch_interval: float = field(default_factory=lambda: float(_env("CW_DISPATCH_INTERVAL_SECONDS", "5")))
+    dispatch_heartbeat: str = field(
+        default_factory=lambda: _env("CW_DISPATCH_HEARTBEAT", str(REPO / ".cache" / "dispatcher.alive"))
+    )
     # Model-calling actions each user may make per window, across the API and the MCP server (docs/adr/0010).
     rate_limit: int = field(default_factory=lambda: int(_env("CW_RATE_LIMIT", "30")))
     rate_window_seconds: int = field(default_factory=lambda: int(_env("CW_RATE_WINDOW_SECONDS", "60")))

@@ -168,6 +168,8 @@ class RunView:
     # At the approval pause: the decision the caller already recorded on the draft, if any. The run had not
     # continued with it, so the caller can send it again.
     your_decision: Literal["approve", "reject"] | None = None
+    # The run's letter once approved and queued: where the dispatcher has got with it.
+    letter_status: Literal["queued", "sending", "sent", "held", "failed"] | None = None
 
 
 log = logging.getLogger("casewarden.service")
@@ -535,6 +537,10 @@ class Service:
         view.case_id = str(run["case_id"]) if run["case_id"] else None
         view.stop_code = run["stop_code"] if status == "stopped" else None
         view.in_progress = in_progress
+        if run["workflow"] == "complaint":
+            with self.db.as_user(user_id) as conn:
+                letter = conn.execute("SELECT status FROM app.outbox WHERE run_id = %s", (run_id,)).fetchone()
+            view.letter_status = letter["status"] if letter else None
         if waiting_for == "approve":
             with self.db.as_user(user_id) as conn:
                 row = conn.execute(
