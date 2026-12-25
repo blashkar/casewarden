@@ -674,7 +674,8 @@ class Service:
     def confirm_facts(self, user_id: str, run_id: str, complaint_type: str, event_date: date) -> RunView:
         """Write the confirmed facts as the officer, then resume the run. The facts are committed before the run
         resumes: if a later step fails, the run is stopped there with the facts confirmed, and a retry continues
-        from that step."""
+        from that step. Unless exactly the case's one complaint was changed, nothing is: the count is checked
+        inside the transaction, which then rolls back."""
         self.take_call(user_id)
         with self._locked(user_id, run_id, background=True) as (step, run):
             self._expect_pause(run, "confirm_facts")
@@ -683,8 +684,8 @@ class Service:
                     "UPDATE app.complaints SET confirmed_type = %s, confirmed_event_date = %s WHERE case_id = %s",
                     (complaint_type, event_date, run["case_id"]),
                 ).rowcount
-            if n != 1:
-                raise NotFound(run_id)
+                if n != 1:
+                    raise NotFound(run_id)
             return self._go(user_id, run, Command(resume={"kind": "confirm_facts"}), step)
 
     def decide(self, user_id: str, run_id: str, decision: Literal["approve", "reject"]) -> RunView:
