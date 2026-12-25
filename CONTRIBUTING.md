@@ -30,7 +30,11 @@ After changing an API route or a response model (`services/agent/src/casewarden/
 
 CI fails when an image scan or `make audit` finds a vulnerability with a fixed version. Fix it in this order:
 
-1. Update the dependency or the base image to the fixed version (Dependabot's weekly update may already do it).
+1. Update the dependency or the base image to the fixed version (Dependabot's security update may already do
+   it). A Python release less than a week old is outside uv's cooldown: let it in with
+   `exclude-newer-package = { <package> = false }` in `services/agent/pyproject.toml`, plus an entry for each
+   release it needs that is also newer than a week (`uv lock` names any it cannot find), and remove the entries once
+   those releases are a week old.
 2. If the finding is in something the image does not need (a package manager, say), remove it from the image.
 3. Only if neither is possible yet, or the finding cannot apply here, add an entry with the advisory id (any of its
    aliases matches), the reason and an expiry date at most three months away, which a test checks:

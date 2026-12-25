@@ -54,8 +54,11 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv]
-# Cooldown: only resolve releases at least a week old.
-exclude-newer = "2026-11-25T00:00:00Z"
+# Cooldown: resolve only releases uploaded at least a week ago, counted from each resolution (the lockfile records
+# the span, and Dependabot's uv cooldown matches it). A security fix newer than that is let in by name until it is
+# a week old: exclude-newer-package = { <package> = false }, with an entry for each release it needs that is also
+# newer than a week (see SECURITY.md).
+exclude-newer = "1 week"
 
 [tool.ruff]
 line-length = 120
