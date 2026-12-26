@@ -159,7 +159,7 @@ def create_app(service: Service, verify_keys: tokens.VerifyKeys) -> FastAPI:
     # messages. The request span is telemetry.http_middleware's, with the route template and the caller's trace.
     app = FastAPI(
         title="casewarden agent service",
-        version="0.2.0",
+        version="0.3.0",
         responses=errors,
         telemetry={"tracing": False, "metrics": False, "logs": False, "operation_spans": False},
     )
