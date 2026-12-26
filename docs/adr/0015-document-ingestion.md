@@ -44,18 +44,31 @@ policy's dates.
   `cw_ingest`, whose only right is EXECUTE on `app.ingest_document(...)`. The function is SECURITY DEFINER and owned
   by a new NOLOGIN role, `cw_ingest_owner`, not by `cw_acl`: the functions the app can call gain no write access to
   documents. `cw_ingest_owner` has no BYPASSRLS. Column grants limit what it may write: INSERT on `documents`,
-  `chunks` and `document_grants`, UPDATE (`valid_to`) and UPDATE (`customer_cleared`) on `documents`, SELECT of the
-  columns the checks above read, and INSERT on the audit table. The content tables force row-level security, so
-  policies of its own choose the rows: an update of `valid_to` only on a policy version of the key being ingested,
-  and audit rows only of its own actions.
+  `chunks` and `document_grants`, UPDATE (`valid_to`) and UPDATE (`customer_cleared`) on `documents`, and INSERT on
+  the audit table. The content tables force row-level security, so policies of its own choose the rows:
+  - **Reads go through `cw_acl` helpers, never the owner's own queries.** Under forced row-level security a query
+    with no policy sees no rows and raises nothing, so a check written as the owner's own SELECT would pass by
+    finding nothing. Every check reads through a STABLE SECURITY DEFINER helper owned by `cw_acl` (which bypasses
+    row-level security, as its other helpers do), callable only by `cw_ingest_owner`: the letters a version would
+    undercut, the predecessor and successor of a key on a date, a stored document's submitted values, whether each
+    group and case exists, whether a group has a grant on a case, and the stored vectors' embedding models. The
+    owner then reads no content table itself.
+  - **Writes are chosen by a transaction setting.** A policy cannot see the function's arguments, so the function
+    first sets `app.ingest_key` for its own transaction (`set_config(..., true)`), and the owner's SELECT and UPDATE
+    policies on `documents` admit only policy rows whose `policy_key` equals it (an UPDATE with a WHERE clause needs
+    both). Its INSERT policies admit any new row its function writes, and its audit policy only its own actions.
+    Nothing else can make the setting matter: `cw_ingest_owner` cannot log in and acts only inside its own
+    functions, which set the key themselves before writing; `cw_ingest` can call `set_config` but has no right on
+    any table, so a key it sets selects nothing for it.
   `casewarden-migrate` hands every other definer function in `app` to `cw_acl` (`hand_definers`), with an explicit
   exception for this one. No HTTP route, and no capability of the app role: officers do not upload.
 - **Nothing is half visible.** The file is chunked with the seed's `chunk()` and each chunk is embedded with the
   configured embedder before any transaction. One call to `app.ingest_document` then inserts the document, its
   chunks with their vectors, its grants and, for a new policy version, its predecessor's new end date, and writes
   one audit row. Until it commits, no search sees any of it; if it fails, nothing remains. The function checks that
-  the embedding model it is given matches the one the stored vectors were made with, so a mismatch is refused inside
-  the transaction too, not only by the command beforehand.
+  the embedding model named by the command matches the one the stored vectors were made with, so a mismatch is
+  refused inside the transaction too. That is a consistency check on the name, not a guarantee: vectors made by
+  another model under the right name would pass it.
 - **Versions meet end to end, by these rules.** For one `policy_key`, a gap is a day with no version in force
   between the key's first start and its last end; the days after the last end are not a gap, they are the policy's
   retirement, and moving that date earlier needs `ends_the_policy: true` in the manifest. With P the version in
@@ -127,7 +140,8 @@ policy's dates.
 
 ## Consequences
 
-- One migration: the roles (`cw_ingest`, `cw_clear`, `cw_ingest_owner`), the two functions, the narrow policies,
+- One migration: the roles (`cw_ingest`, `cw_clear`, `cw_ingest_owner`), the two functions, the read helpers
+  owned by `cw_acl`, the narrow policies,
   the audit actions, a column for the submitted values, the date check in `app.letter_still_valid`, and the
   `hand_definers` exceptions. `cw_ingest` and `cw_clear` join the roles `casewarden-migrate` creates and the compose
   secret check; `CW_INGEST_PASSWORD` and `CW_CLEAR_PASSWORD` are held by no service.
@@ -153,5 +167,8 @@ policy's dates.
   - `cw_clear` can change `customer_cleared` and nothing else, through its function only; `cw_ingest_owner` cannot
     update any other column of a document (its title, say) or any row its policies do not choose;
   - the audit row holds no text;
+  - positive controls: with the undercut helper, the predecessor helper or the submitted-values helper replaced by
+    one that finds nothing, the undercut, version and rerun tests fail; with the key setting left unset, the
+    predecessor's end is not updated and the ingest fails rather than leave an overlap;
   - `cw_ingest` can do nothing but EXECUTE its function, `cw_ingest_owner` nothing beyond its policies, and every
     other definer function in `app` is owned by `cw_acl`.
