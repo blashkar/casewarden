@@ -54,16 +54,25 @@ policy's dates.
   one audit row. Until it commits, no search sees any of it; if it fails, nothing remains. The function checks that
   the embedding model it is given matches the one the stored vectors were made with, so a mismatch is refused inside
   the transaction too, not only by the command beforehand.
-- **Versions meet end to end.**
-  - A new version of a key in force with no end, or ending after the new start, sets that predecessor's
-    `valid_to` to the new `valid_from`, exactly: with `valid_to` exclusive, no day is uncovered and none doubled.
-  - A version placed before a later existing one must end no later than that one's start; without a `valid_to` it
-    ends exactly there, and with a later one it is refused.
-  - A version that starts on the same day as an existing one is refused: that one cannot be shortened to nothing.
-    A correction takes effect from a later day.
-  - A new version that would end before its predecessor's original end, leaving days with no version in force, is
-    refused.
-  - A version is never edited in place: an approved letter's hash covers the text it quotes.
+- **Versions meet end to end, by these rules.** For one `policy_key`, a gap is a day with no version in force
+  between the key's first start and its last end; the days after the last end are not a gap, they are the policy's
+  retirement, and moving that date earlier needs `ends_the_policy: true` in the manifest. With P the version in
+  force on the new version's start (its predecessor) and S the first version starting after it (its successor):
+
+  | New version | Result |
+  |---|---|
+  | The key's first version | Accepted, with its end as given (open if none) |
+  | Starts after P's start, no end given, no S | Accepted; P's end becomes the new start; the new one is open |
+  | Starts after P's start, no S, ends no earlier than P did (P had an end) | Accepted; P's end becomes the new start |
+  | Starts after P's start, no S, ends earlier than P did (or P was open) | Refused, unless `ends_the_policy: true`: then accepted, and the policy is retired from its end |
+  | Starts after P's start, with S, no end given | Accepted; P's end becomes the new start, and the new one ends at S's start |
+  | Starts after P's start, with S, ends exactly at S's start | Accepted |
+  | Starts after P's start, with S, ends before or after S's start | Refused: a gap, or two versions in force on one day |
+  | Starts before the key's first version, no end given | Accepted; it ends at that version's start |
+  | Starts before the key's first version, ends before or after that start | Refused: a gap, or an overlap |
+  | Starts on the same day as an existing version | Refused: that one cannot be shortened to nothing; a correction takes effect from a later day |
+
+  A version is never edited in place: an approved letter's hash covers the text it quotes. Every row is a test.
 - **Inputs are checked by name.** Refused: an unknown group; an unknown `case_id`; a `case_id` on a policy, or none
   on `call_notes` or a `fraud_file`; `valid_to` not after `valid_from`; an empty file; text that is not UTF-8, or
   holds a NUL or a lone surrogate; more than 1 MB of text, more than 500 chunks, or a chunk longer than the
@@ -71,12 +80,23 @@ policy's dates.
 - **Grants come with the document, and clearance never does.** The group list must not be empty. A grant on a case
   document to a group with no grant on its case (a group that could then find the text through policy questions,
   as the demo's fraud team does on purpose) needs `grants_beyond_case: true` in the manifest, and the audit row
-  records it. Ingestion never sets `customer_cleared`; every clearance goes through a separate command,
-  `casewarden-clear`, which writes its own audit row.
+  records it. Ingestion never sets `customer_cleared`.
+- **Clearance is a separate command, and the window before it is stated.** `casewarden-clear <document> --cleared
+  true|false` connects as its own login role, `cw_clear`, whose only right is EXECUTE on `app.set_clearance(...)`,
+  owned by `cw_ingest_owner` with an UPDATE policy on `customer_cleared` alone. It clears a document for customer
+  letters or withdraws that clearance (instead of deleting a document), and writes `clearance_changed` with the old
+  and new value; withdrawal stops letters through the existing clearance check in `app.letter_still_valid`. Its
+  password, `CW_CLEAR_PASSWORD`, is not the ingest's. Held by one person, the two passwords separate the acts only
+  in the record, not as a control. A new policy version arrives uncleared while its predecessor ends at once, so
+  until it is cleared, a letter whose facts date falls in its range has no cleared policy in force to quote: drafting
+  it hands the run to a person, and the run page says so. That is the intended failure; `casewarden-ingest` prints
+  it after every policy version, with the `casewarden-clear` command to run next.
 - **Idempotent, and never a false success.** The document id is derived from `kind`, `case_id`, `policy_key`,
-  `valid_from` and the content's SHA-256, so the same call-note text on two cases makes two documents. Running the
-  same manifest and file again changes nothing and says so; if the stored document differs from the manifest (its
-  title, `valid_to`, groups or confirmation), the ingest is refused, naming the difference.
+  `valid_from` and the content's SHA-256, so the same call-note text on two cases makes two documents. The document
+  keeps the values its ingest was submitted with (title, the end as submitted or none, groups, the confirmations),
+  apart from its current dates, which later versions may change. Running the same manifest and file again changes
+  nothing and says so, even after a successor has set the document's end; a rerun whose submitted values differ
+  is refused, naming the difference.
 - **Who is recorded.** The audit row (`document_ingested`) holds the document id, the content hash and whether
   grants reach beyond the case, never text. `cw_ingest` acts for no signed-in user, so `actor` is NULL, as for the
   dispatcher's events, and the row records that the ingest role did it. Who ran the command is outside the
@@ -103,16 +123,16 @@ policy's dates.
 
 ## Consequences
 
-- One migration: the two roles, the function, the narrow policies, the audit action, the date check in
-  `app.letter_still_valid`, and the `hand_definers` exception. `cw_ingest` joins the roles `casewarden-migrate`
-  creates and the compose secret check; a new `CW_INGEST_PASSWORD` is held by no service.
+- One migration: the roles (`cw_ingest`, `cw_clear`, `cw_ingest_owner`), the two functions, the narrow policies,
+  the audit actions, a column for the submitted values, the date check in `app.letter_still_valid`, and the
+  `hand_definers` exceptions. `cw_ingest` and `cw_clear` join the roles `casewarden-migrate` creates and the compose
+  secret check; `CW_INGEST_PASSWORD` and `CW_CLEAR_PASSWORD` are held by no service.
 - Left out: file conversion (PDF, Word), OCR, an upload page, inferring grants, `letter_template` documents,
   deleting documents (withdraw clearance instead: an approved letter's sources must stay), and re-embedding the
   corpus after a model change (`make reset` covers that).
 - Tests:
   - a document is invisible to a concurrent search until its ingest commits, and absent after a failed one;
-  - versions meet end to end; a version before a later one ends at its start; a same-day start, a later explicit
-    end and a gap are refused; the exclusion still holds;
+  - every row of the versions table, accepted or refused as it says, and the exclusion still holds;
   - a back-dated version that would undercut an approved unsent letter is refused, naming the run, with nothing
     written;
   - with two connections, in both orders, an ingest and an approval or enqueue of an affected letter: the letter is
@@ -121,8 +141,12 @@ policy's dates.
   - two ingests of one key at once are serialised;
   - every input refusal above, by name; an embedder mismatch, inside the function too;
   - a grant beyond the case needs the confirmation, and the audit row records it;
-  - a rerun changes nothing, and a rerun with different metadata is refused naming the difference; the same text on
-    two cases makes two documents;
+  - a rerun changes nothing, also after a successor set the document's end and for a version whose end defaulted
+    to a later one's start; a rerun with different submitted values is refused naming the difference; the same text
+    on two cases makes two documents;
+  - a letter whose facts date falls in an uncleared new version's range is handed to a person, with that on the run
+    page; after `casewarden-clear` it can be drafted; withdrawing clearance holds a queued letter;
+  - `cw_clear` can change `customer_cleared` and nothing else, through its function only;
   - the audit row holds no text;
-  - `cw_ingest` can do nothing but EXECUTE the function, `cw_ingest_owner` nothing beyond its policies, and every
+  - `cw_ingest` can do nothing but EXECUTE its function, `cw_ingest_owner` nothing beyond its policies, and every
     other definer function in `app` is owned by `cw_acl`.
