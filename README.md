@@ -301,6 +301,7 @@ step. A test that only passes on its one retry fails the run.
 - [ADR-0012](docs/adr/0012-trace-propagation.md) One trace from the web server to the model call
 - [ADR-0013](docs/adr/0013-signed-agent-tokens.md) Agent tokens signed with a key only the web server holds
 - [ADR-0014](docs/adr/0014-server-side-sessions.md) Browser sessions kept on the server
+- [ADR-0015](docs/adr/0015-document-ingestion.md) Documents ingested in one transaction (accepted; not built)
 
 The [threat model](docs/threat-model.md) defines the invariants I1–I8 that the code and tests cite, and lists what is not protected, including a compromised agent service,
 text already sent to a model, and the gap between a verified quote and the reasoning built on it.
