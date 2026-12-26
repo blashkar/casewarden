@@ -59,6 +59,8 @@ sessions live on the server and agent tokens are Ed25519-signed, and every docum
   whitespace, with no NUL character and no lone surrogate, over the API (`422`, without echoing the text; the ask
   form says what the limits are) and MCP (a tool error beginning `invalid_input`), before anything is counted or
   written.
+- **The service's own MCP refusals reach the client with their code:** `invalid_input`, `rate_limited` (with the
+  seconds to wait), `at_capacity`, `own_questions_under_way` and `unknown_user`, on both tools.
 - **Checkpoint tables are created once,** by `casewarden-migrate` as `cw_checkpoint`, under an advisory lock; the API
   and the MCP server only check they are there and current, and fail with a clear message if not.
 - **Starting the stack keeps its data.** The one-shot setup migrates at every start but seeds only an empty database
@@ -139,10 +141,11 @@ sessions live on the server and agent tokens are Ed25519-signed, and every docum
     surrogate, or `422`; a `422` body lists errors without the submitted values;
   - `Answer.summary` is `null` for an abstention;
   - `POST /sessions` returns `expires_in` alongside `session_id`.
-- **MCP clients:** a refused call is a tool error whose text begins with its code: `invalid_input` (the question or
-  query limits above, or an `as_of` out of range), `rate_limited` (with the seconds to wait), `unknown_user`,
-  `at_capacity` or `own_questions_under_way`. `search_policies` counts as a question for the per-process and
-  per-user bounds.
+- **MCP clients:** the service's own refusals are tool errors whose text begins with a code: `invalid_input` (the
+  question or query limits above, or an `as_of` out of range), `rate_limited` (with the seconds to wait),
+  `at_capacity`, `own_questions_under_way` or `unknown_user`; an argument that is missing or of the wrong type gets
+  the MCP SDK's validation message instead. `search_policies` counts as a question for the per-process and per-user
+  bounds.
 - **The stack** runs the dispatcher, with only the dispatch password and the local demo sender, which delivers
   nothing. Letters that 0.2.0 approved and left queued are sent, by the demo sender, on the dispatcher's first pass
   after the upgrade. `make up` keeps the data of a database that has it; `make reset` replaces it, and `make e2e`
