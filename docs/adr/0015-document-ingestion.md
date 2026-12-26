@@ -43,9 +43,11 @@ policy's dates.
 - **One command, two roles.** `casewarden-ingest <file> --manifest <manifest>` connects as a new login role,
   `cw_ingest`, whose only right is EXECUTE on `app.ingest_document(...)`. The function is SECURITY DEFINER and owned
   by a new NOLOGIN role, `cw_ingest_owner`, not by `cw_acl`: the functions the app can call gain no write access to
-  documents. `cw_ingest_owner` has no BYPASSRLS; the content tables force row-level security, so it gets narrow
-  policies of its own: INSERT on `documents`, `chunks` and `document_grants`, UPDATE of `valid_to` only on a policy
-  version of the key being ingested, SELECT of what the checks above read, and INSERT of its own audit action.
+  documents. `cw_ingest_owner` has no BYPASSRLS. Column grants limit what it may write: INSERT on `documents`,
+  `chunks` and `document_grants`, UPDATE (`valid_to`) and UPDATE (`customer_cleared`) on `documents`, SELECT of the
+  columns the checks above read, and INSERT on the audit table. The content tables force row-level security, so
+  policies of its own choose the rows: an update of `valid_to` only on a policy version of the key being ingested,
+  and audit rows only of its own actions.
   `casewarden-migrate` hands every other definer function in `app` to `cw_acl` (`hand_definers`), with an explicit
   exception for this one. No HTTP route, and no capability of the app role: officers do not upload.
 - **Nothing is half visible.** The file is chunked with the seed's `chunk()` and each chunk is embedded with the
@@ -71,6 +73,8 @@ policy's dates.
   | Starts before the key's first version, no end given | Accepted; it ends at that version's start |
   | Starts before the key's first version, ends before or after that start | Refused: a gap, or an overlap |
   | Starts on the same day as an existing version | Refused: that one cannot be shortened to nothing; a correction takes effect from a later day |
+  | Starts exactly at the end of a retired policy's last version | Accepted: no day is left uncovered |
+  | Starts after the end of a retired policy's last version | Refused: a gap, unless `reinstates_the_policy: true`: then accepted, and the days between stay without a version |
 
   A version is never edited in place: an approved letter's hash covers the text it quotes. Every row is a test.
 - **Inputs are checked by name.** Refused: an unknown group; an unknown `case_id`; a `case_id` on a policy, or none
@@ -83,7 +87,7 @@ policy's dates.
   records it. Ingestion never sets `customer_cleared`.
 - **Clearance is a separate command, and the window before it is stated.** `casewarden-clear <document> --cleared
   true|false` connects as its own login role, `cw_clear`, whose only right is EXECUTE on `app.set_clearance(...)`,
-  owned by `cw_ingest_owner` with an UPDATE policy on `customer_cleared` alone. It clears a document for customer
+  owned by `cw_ingest_owner`, which may update that column through its column grant. It clears a document for customer
   letters or withdraws that clearance (instead of deleting a document), and writes `clearance_changed` with the old
   and new value; withdrawal stops letters through the existing clearance check in `app.letter_still_valid`. Its
   password, `CW_CLEAR_PASSWORD`, is not the ingest's. Held by one person, the two passwords separate the acts only
@@ -146,7 +150,8 @@ policy's dates.
     on two cases makes two documents;
   - a letter whose facts date falls in an uncleared new version's range is handed to a person, with that on the run
     page; after `casewarden-clear` it can be drafted; withdrawing clearance holds a queued letter;
-  - `cw_clear` can change `customer_cleared` and nothing else, through its function only;
+  - `cw_clear` can change `customer_cleared` and nothing else, through its function only; `cw_ingest_owner` cannot
+    update any other column of a document (its title, say) or any row its policies do not choose;
   - the audit row holds no text;
   - `cw_ingest` can do nothing but EXECUTE its function, `cw_ingest_owner` nothing beyond its policies, and every
     other definer function in `app` is owned by `cw_acl`.
