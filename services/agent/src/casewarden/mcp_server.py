@@ -24,7 +24,7 @@ from starlette.responses import JSONResponse, Response
 
 from . import retrieval, telemetry
 from .limits import InvalidInput, check_question
-from .service import AtCapacity, QuestionsUnderWay, Service
+from .service import AtCapacity, QuestionsUnderWay, RateLimited, Service, UnknownUser
 from .tokens import AUDIENCE, TokenError, VerifyKeys, verify
 
 
@@ -48,7 +48,7 @@ def check_as_of(as_of: date) -> None:
     from .api import as_of_in_range
 
     if not as_of_in_range(as_of):
-        raise ValueError("as_of must be between 2000-01-01 and one year from today")
+        raise InvalidInput("as_of must be between 2000-01-01 and one year from today")
 
 
 def caller() -> str:
@@ -60,9 +60,14 @@ def caller() -> str:
 
 @contextmanager
 def refusals() -> Iterator[None]:
-    """A refusal as a tool error whose text begins with its code. Nothing was recorded in any case."""
+    """A refusal as a tool error whose text begins with its code, which is what a client receives: the SDK passes a
+    tool error's text on and hides every other error's. Nothing was recorded in any case."""
     try:
         yield
+    except RateLimited as e:
+        raise ToolError(f"rate_limited: retry after {e.retry_after} seconds") from e
+    except UnknownUser as e:
+        raise ToolError("unknown_user: the token names no user this service knows") from e
     except InvalidInput as e:
         raise ToolError(f"invalid_input: {e}") from e
     except QuestionsUnderWay as e:
@@ -113,9 +118,9 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
     def search_policies(query: str, as_of: date, limit: int = 5) -> list[dict[str, Any]]:
         with refusals():
             check_question("query", query)
-        check_as_of(as_of)
-        uid = caller()
-        service.take_call(uid)
+            check_as_of(as_of)
+            uid = caller()
+            service.take_call(uid)
         # A search may wait on the embedding server, so it takes a question slot, as a question does.
         with refusals(), service.question_slot(uid):
             prepared = retrieval.Prepared(service.embedder, query)  # embedded before a connection is taken
@@ -128,9 +133,8 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
     def ask_policy_question(question: str, as_of: date) -> dict[str, Any]:
         with refusals():
             check_question("question", question)
-        check_as_of(as_of)
-        uid = caller()
-        with refusals():
+            check_as_of(as_of)
+            uid = caller()
             view = service.ask(uid, question, as_of)
         row = service.answer_text(uid, view.answer_id) if view.answer_id and view.verify_result == "ok" else None
         if row is None or row["abstained"]:  # an abstention returns no model text
