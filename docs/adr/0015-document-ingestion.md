@@ -55,17 +55,18 @@ policy's dates.
     undercut, the predecessor and successor of a key on a date, a stored document's submitted values, whether each
     group and case exists, whether a group has a grant on a case, and the stored vectors' embedding models. The
     owner then reads no content table itself.
-  - **Writes are chosen by a transaction setting.** A policy cannot see the function's arguments, so the function
-    first sets `app.ingest_key` for its own transaction (`set_config(..., true)`), and the owner's SELECT and UPDATE
-    policies on `documents` admit only policy rows whose `policy_key` equals it (an UPDATE with a WHERE clause needs
-    both). Clearance has a row rule of its own: `app.set_clearance` sets `app.clear_document` to the one document's
-    id, and a second pair of policies admits only that row, of any kind, so a customer's own call notes, which
-    letters may quote (ADR-0006), can be cleared too. It raises an error if it updated no row. Its INSERT policies admit any new row its function writes, and its audit policy only its own actions.
-    Nothing else can make the setting matter: `cw_ingest_owner` cannot log in and acts only inside its own
-    functions, which set the key themselves before writing; `cw_ingest` can call `set_config` but has no right on
-    any table, so a key it sets selects nothing for it.
-  `casewarden-migrate` hands every other definer function in `app` to `cw_acl` (`hand_definers`), with an explicit
-  exception for this one. No HTTP route, and no capability of the app role: officers do not upload.
+  - **Writes are chosen by a transaction setting.** A policy cannot see the function's arguments, so the function first
+    sets `app.ingest_key` for its own transaction (`set_config(..., true)`), and the owner's SELECT and UPDATE policies
+    on `documents` admit only policy rows whose `policy_key` equals it (an UPDATE with a WHERE clause needs both).
+    Clearance has a row rule of its own: `app.set_clearance` sets `app.clear_document` to the one document's id, and a
+    second pair of policies admits only that row, of any kind, so a customer's own call notes, which letters may quote
+    (ADR-0006), can be cleared too. It raises an error if it updated no row. Its INSERT policies admit any new row its
+    function writes, and its audit policy only its own actions. Nothing else can make the setting matter:
+    `cw_ingest_owner` cannot log in and acts only inside its own functions, which set the key themselves before writing;
+    `cw_ingest` can call `set_config` but has no right on any table, so a key it sets selects nothing for it.
+  - **Ownership and reach.** `casewarden-migrate` hands every other definer function in `app` to `cw_acl`
+    (`hand_definers`), with an explicit exception for the two owned by `cw_ingest_owner`. No HTTP route, and no
+    capability of the app role: officers do not upload.
 - **Nothing is half visible.** The file is chunked with the seed's `chunk()` and each chunk is embedded with the
   configured embedder before any transaction. One call to `app.ingest_document` then inserts the document, its
   chunks with their vectors, its grants and, for a new policy version, its predecessor's new end date, and writes
