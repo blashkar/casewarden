@@ -36,7 +36,9 @@ policy's dates.
   readable warning; the check in `app.letter_still_valid` is what holds when an approval or enqueue commits at the
   same moment.
 - **Only two ingests of one key are serialised,** by a transaction advisory lock on the `policy_key`, so they cannot
-  both read the same predecessor. Drafts, approvals and enqueue take no new lock (see Alternatives).
+  both read the same predecessor. The function takes it in a statement of its own, before any helper reads, so each
+  read (a new snapshot per statement, under read committed) sees what the previous ingest of the key committed.
+  Drafts, approvals and enqueue take no new lock (see Alternatives).
 
 ### Ingestion
 
@@ -56,7 +58,9 @@ policy's dates.
   - **Writes are chosen by a transaction setting.** A policy cannot see the function's arguments, so the function
     first sets `app.ingest_key` for its own transaction (`set_config(..., true)`), and the owner's SELECT and UPDATE
     policies on `documents` admit only policy rows whose `policy_key` equals it (an UPDATE with a WHERE clause needs
-    both). Its INSERT policies admit any new row its function writes, and its audit policy only its own actions.
+    both). Clearance has a row rule of its own: `app.set_clearance` sets `app.clear_document` to the one document's
+    id, and a second pair of policies admits only that row, of any kind, so a customer's own call notes, which
+    letters may quote (ADR-0006), can be cleared too. It raises an error if it updated no row. Its INSERT policies admit any new row its function writes, and its audit policy only its own actions.
     Nothing else can make the setting matter: `cw_ingest_owner` cannot log in and acts only inside its own
     functions, which set the key themselves before writing; `cw_ingest` can call `set_config` but has no right on
     any table, so a key it sets selects nothing for it.
@@ -164,6 +168,8 @@ policy's dates.
     on two cases makes two documents;
   - a letter whose facts date falls in an uncleared new version's range is handed to a person, with that on the run
     page; after `casewarden-clear` it can be drafted; withdrawing clearance holds a queued letter;
+  - `casewarden-clear` clears and withdraws a policy and a customer's call notes, a clearance never reaches another
+    document, and one naming no document fails loudly;
   - `cw_clear` can change `customer_cleared` and nothing else, through its function only; `cw_ingest_owner` cannot
     update any other column of a document (its title, say) or any row its policies do not choose;
   - the audit row holds no text;
