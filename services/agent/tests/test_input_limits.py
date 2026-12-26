@@ -8,6 +8,7 @@ import warnings
 
 import pytest
 from agent_keys import VERIFY
+from conftest import LONG_WINDOW
 from fastapi.testclient import TestClient
 from test_api import auth
 from test_mcp import call_as
@@ -44,7 +45,7 @@ IDS = [f"{n} characters" for n in LENGTHS] + list(SPECIAL)
 
 def service(db, calls: int = 1000) -> Service:
     checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
-    return Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(calls, 3600))
+    return Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(calls, LONG_WINDOW))
 
 
 def mcp_accepts(server, user, tool, args) -> bool:

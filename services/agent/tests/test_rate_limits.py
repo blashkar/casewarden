@@ -9,6 +9,7 @@ from datetime import date
 
 import pytest
 from agent_keys import VERIFY
+from conftest import LONG_WINDOW
 from fastapi.testclient import TestClient
 from test_api import auth
 
@@ -23,10 +24,7 @@ pytestmark = pytest.mark.db
 FACTS = {"complaint_type": "transfer_scam", "event_date": "2026-09-12"}
 
 
-HOUR = 3600  # tests not about the window use one long enough that no boundary falls inside them
-
-
-def service_with(db, calls: int | None, window: int = HOUR, workers: int = 0) -> Service:
+def service_with(db, calls: int | None, window: int = LONG_WINDOW, workers: int = 0) -> Service:
     checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
     limit = RateLimit(calls, window) if calls is not None else None
     return Service(db, FakeModel(), HashEmbedder(), checkpointer, step_workers=workers, rate_limit=limit)
@@ -58,7 +56,7 @@ def test_a_limited_action_answers_429_and_writes_nothing_but_the_count(db, fresh
     service.take_call(users["sam"])  # the window's one call
     r = client.post("/complaints", json={"case_id": maria["id"]}, headers=auth(users["sam"]))
     assert r.status_code == 429 and r.json() == {"detail": "rate_limited"}
-    assert 1 <= int(r.headers["Retry-After"]) <= HOUR
+    assert 1 <= int(r.headers["Retry-After"]) <= LONG_WINDOW
     assert admin.execute("SELECT count(*) AS n FROM app.runs").fetchone()["n"] == 0
     assert service._slots is not None and service._slots.acquire(blocking=False)  # the worker was never taken
 
@@ -118,3 +116,10 @@ def test_a_token_for_an_unknown_user_is_refused_on_every_limited_route(db, fresh
     client = TestClient(create_app(service_with(db, calls), VERIFY))
     r = client.post(path, json=body, headers=auth(UNKNOWN))
     assert r.status_code == 401 and r.json() == {"detail": "unknown_user"}
+
+
+def test_the_long_test_window_has_no_boundary_for_years():
+    """Windows start on the clock, so LONG_WINDOW's next boundary is a fixed date. A year's warning before it comes,
+    a test counting calls in one window could straddle it: then pick a longer window."""
+    next_boundary = (time.time() // LONG_WINDOW + 1) * LONG_WINDOW
+    assert next_boundary - time.time() > 365 * 24 * 3600

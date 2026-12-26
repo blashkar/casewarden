@@ -112,3 +112,9 @@ def users(seeded: dict) -> dict[str, str]:
 def admin(admin_dsn: str) -> Iterator[psycopg.Connection]:
     with psycopg.connect(admin_dsn, row_factory=dict_row) as conn:
         yield conn
+
+
+# Rate-limit windows start on the clock (app.take_call): a window of this many seconds has its next boundary in
+# 2033. Tests that count several calls in one window and are not about the window itself use it, so no boundary can
+# fall between their calls; tests about the window use a short one.
+LONG_WINDOW = 1_000_000_000
