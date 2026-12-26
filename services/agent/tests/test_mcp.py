@@ -131,7 +131,9 @@ def test_mcp_tools_share_the_users_rate_limit(db, fresh, users):
     call_as(limited, users["sam"], "ask_policy_question", {"question": "What is the overdraft fee?", "as_of": as_of})
     with pytest.raises(Exception) as e:
         call_as(limited, users["sam"], "search_policies", {"query": "overdraft fee", "as_of": as_of})
-    assert isinstance(e.value.__cause__, RateLimited) and e.value.__cause__.retry_after >= 1
+    # The client reads the code and the wait; the refusal behind it is the shared rate limit.
+    assert "rate_limited: retry after" in str(e.value)
+    assert isinstance(e.value.__cause__.__cause__, RateLimited) and e.value.__cause__.__cause__.retry_after >= 1
 
 
 def test_a_tool_refuses_a_token_for_an_unknown_user(db, fresh):
@@ -143,4 +145,4 @@ def test_a_tool_refuses_a_token_for_an_unknown_user(db, fresh):
         call_as(
             limited, "00000000-0000-4000-8000-00000000dead", "search_policies", {"query": "fee", "as_of": "2026-05-01"}
         )
-    assert isinstance(e.value.__cause__, UnknownUser)
+    assert "unknown_user:" in str(e.value) and isinstance(e.value.__cause__.__cause__, UnknownUser)
