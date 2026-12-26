@@ -86,6 +86,10 @@ the database schema or a retrieval config's hash.
 
 ### Fixed
 
+- **Every MCP refusal reaches the client with its code.** A rate-limited call is a tool error beginning
+  `rate_limited: retry after <n> seconds`, an `as_of` out of range is `invalid_input` naming the field and its limits,
+  and a token for a user the service does not know is `unknown_user`, on both tools.
+
 - **Handing a run to a person takes the run's lock** (migration 018), as an approval and a queued letter do, so at
   the database level they happen one after the other.
 - **The session cookie lasts as long as the session.** `POST /sessions` reports `expires_in` (`CW_SESSION_HOURS`),
