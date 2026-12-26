@@ -81,8 +81,8 @@ policy's dates.
   grants reach beyond the case, never text. `cw_ingest` acts for no signed-in user, so `actor` is NULL, as for the
   dispatcher's events, and the row records that the ingest role did it. Who ran the command is outside the
   database: anyone holding `CW_INGEST_PASSWORD` can add documents. When ingestion is built, the threat model lists
-  this under "Not protected". The audit table's allowed actions gain `document_ingested`, which only `cw_ingest_owner` may
-  write.
+  this under "Not protected". The audit table's allowed actions gain `document_ingested`, which only
+  `cw_ingest_owner` may write.
 
 ## Alternatives considered
 
