@@ -101,10 +101,10 @@ sessions live on the server and agent tokens are Ed25519-signed, and every docum
   headers are W3C only, never baggage, and never used for authorisation.
 - **Supply chain:** both images get an SBOM (SPDX) and a vulnerability scan that fails on fixable high or critical
   vulnerabilities, and the locked Python and npm dependencies are audited (`make audit`), on every change and
-  weekly. An advisory set aside needs a reason and an expiry at most three months ahead. The images upgrade Debian packages at
-  build time and leave out the package managers they do not use. Advisories without a fix are assessed in
-  SECURITY.md: meteorjson's, and orjson's against the release it forks, are unreachable from casewarden, as a test
-  that records every call to it shows.
+  weekly. An advisory set aside needs a reason and an expiry at most three months ahead. The images upgrade Debian
+  packages at build time and leave out the package managers they do not use. Advisories without a fix are assessed
+  in SECURITY.md: meteorjson's, and orjson's against the release it forks, are unreachable from casewarden, as a
+  test that records every call to it shows.
 
 ### Upgrading
 
