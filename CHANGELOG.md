@@ -130,15 +130,23 @@ sessions live on the server and agent tokens are Ed25519-signed, and every docum
     `GET /runs/{id}` (`in_progress`, and `letter_status` once a letter is queued);
   - new refusals, each with `Retry-After`: `503 at_capacity` (nothing written), `503 pool_exhausted` (an earlier
     write may have been committed: read before retrying), `429 rate_limited` and `429 own_questions_under_way`;
+  - a decision sent again after the run stopped resumes it, and a different one is refused with
+    `409 already_decided` and the recorded decision; `GET /runs/{id}` reports `your_decision` at the approval pause;
+  - a token for a user the database does not know is refused with `401 unknown_user` on every call that reaches a
+    model, as `GET /me` already did;
+  - `GET /ready` answers `503 not_ready` with the failed check's code;
   - a question is 3 to 2000 characters, at least 3 besides surrounding whitespace, with no NUL and no lone
     surrogate, or `422`; a `422` body lists errors without the submitted values;
   - `Answer.summary` is `null` for an abstention;
   - `POST /sessions` returns `expires_in` alongside `session_id`.
 - **MCP clients:** a refused call is a tool error whose text begins with its code: `invalid_input` (the question or
-  query limits above), `at_capacity` or `own_questions_under_way`; the rate limit's refusal says when to retry.
-  `search_policies` counts as a question for the per-process and per-user bounds.
+  query limits above, or an `as_of` out of range), `rate_limited` (with the seconds to wait), `unknown_user`,
+  `at_capacity` or `own_questions_under_way`. `search_policies` counts as a question for the per-process and
+  per-user bounds.
 - **The stack** runs the dispatcher, with only the dispatch password and the local demo sender, which delivers
-  nothing. `make up` keeps the data of a database that has it; `make reset` replaces it, and `make e2e` reseeds.
+  nothing. Letters that 0.2.0 approved and left queued are sent, by the demo sender, on the dispatcher's first pass
+  after the upgrade. `make up` keeps the data of a database that has it; `make reset` replaces it, and `make e2e`
+  reseeds.
 
 ## [0.2.0] - 2026-12-17
 
