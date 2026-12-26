@@ -1,6 +1,6 @@
 # ADR-0015: Documents are ingested in one transaction, by a role that can do nothing else
 
-Status: proposed
+Status: accepted
 
 ## Context
 
