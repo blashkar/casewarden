@@ -8,6 +8,7 @@ import json
 
 import pytest
 from agent_keys import SIGNING, VERIFY
+from conftest import LONG_WINDOW
 from fastapi.testclient import TestClient
 
 from casewarden.checkpoints import postgres_checkpointer
@@ -61,7 +62,7 @@ def client(db, fresh, users):
 
     def open_as(user_id: str, calls: int = 1000) -> McpClient:
         checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
-        service = Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(calls, 3600))
+        service = Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(calls, LONG_WINDOW))
         c = McpClient(service, user_id)
         clients.append(c)
         return c

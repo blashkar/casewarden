@@ -8,6 +8,7 @@ from datetime import date
 
 import pytest
 from agent_keys import SIGNING, VERIFY
+from conftest import LONG_WINDOW
 from fastapi.testclient import TestClient
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
@@ -125,7 +126,8 @@ def test_mcp_tools_share_the_users_rate_limit(db, fresh, users):
     from casewarden.service import RateLimit, RateLimited
 
     checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
-    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(2, 3600)), VERIFY)
+    service = Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(2, LONG_WINDOW))
+    limited = build(service, VERIFY)
     as_of = str(date(2026, 5, 1))
     call_as(limited, users["sam"], "search_policies", {"query": "overdraft fee", "as_of": as_of})
     call_as(limited, users["sam"], "ask_policy_question", {"question": "What is the overdraft fee?", "as_of": as_of})
@@ -140,7 +142,8 @@ def test_a_tool_refuses_a_token_for_an_unknown_user(db, fresh):
     from casewarden.service import RateLimit, UnknownUser
 
     checkpointer = postgres_checkpointer(settings().dsn("cw_checkpoint"))
-    limited = build(Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(30, 3600)), VERIFY)
+    service = Service(db, FakeModel(), HashEmbedder(), checkpointer, rate_limit=RateLimit(30, LONG_WINDOW))
+    limited = build(service, VERIFY)
     with pytest.raises(Exception) as e:
         call_as(
             limited, "00000000-0000-4000-8000-00000000dead", "search_policies", {"query": "fee", "as_of": "2026-05-01"}
