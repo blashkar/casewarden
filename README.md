@@ -252,9 +252,10 @@ database).
 Tokens last 60 seconds by design. A web front end mints one per request for its logged-in user; an MCP client
 should get a fresh token for each call rather than hold one. They are Ed25519-signed: the web server holds the
 private key, the API and the MCP server only the public keys ([ADR-0013](docs/adr/0013-signed-agent-tokens.md)).
-`make up` makes a key pair into `.env` on first run. Browser sessions are kept on the server: signing out, or 30
-minutes idle, or 8 hours, ends one everywhere its cookie was copied
-([ADR-0014](docs/adr/0014-server-side-sessions.md)).
+The MCP server answers only to a loopback name at its own port, so publish it under the same number as its
+`--port`: through another port, clients get `421`. `make up` makes a key pair into `.env` on first run. Browser
+sessions are kept on the server: signing out, or 30 minutes idle, or 8 hours, ends one everywhere its cookie was
+copied ([ADR-0014](docs/adr/0014-server-side-sessions.md)).
 
 ## User-experience tests
 
