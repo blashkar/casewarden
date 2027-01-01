@@ -11,9 +11,10 @@ Fixes go to the latest release and to `main`. Older 0.x releases are not patched
 ## How dependencies are checked
 
 CI scans both container images (Trivy) and audits the locked Python and npm dependencies (pip-audit, pnpm audit) on
-every change and weekly, and keeps an SBOM of each image as a build artifact. A finding with a fixed version fails
-the build; one with no fix yet is reported. Findings set aside for now are listed, each with a reason and an expiry
-date, in `.trivyignore.yaml` and `security/dependency-ignores.yaml`.
+every change and weekly, and keeps an SBOM of each image as a build artifact. The Python audit includes optional
+dependency groups, such as the reranker's, which the images leave out. A finding with a fixed version fails the build;
+one with no fix yet is reported. Findings set aside for now are listed, each with a reason and an expiry date, in
+`.trivyignore.yaml` and `security/dependency-ignores.yaml`.
 
 ## Known advisories without a fix
 

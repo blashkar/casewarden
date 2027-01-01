@@ -24,6 +24,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 IGNORES = ROOT / "security" / "dependency-ignores.yaml"
 FIELDS = ("id", "package", "reason", "expires")
+TOOL_GROUPS = ("dev", "audit")
 
 
 def ignores(today: datetime.date) -> tuple[set[tuple[str, str]], list[str]]:
@@ -45,18 +46,23 @@ def ignores(today: datetime.date) -> tuple[set[tuple[str, str]], list[str]]:
 Finding = tuple[str, str, str, tuple[str, ...], bool]  # package, version, advisory id, its aliases, fixable
 
 
+def python_requirements() -> str:
+    """The agent's locked dependencies, every optional group included; only the development and audit tools, which
+    are never part of a running service, are left out. A group added later is audited without a change here."""
+    groups = ["--all-groups", *(f"--no-group={g}" for g in TOOL_GROUPS)]
+    return subprocess.run(
+        ["uv", "export", "--frozen", *groups, "--no-emit-project", "--format", "requirements-txt"],
+        cwd=ROOT / "services" / "agent",
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
 def python_findings() -> list[Finding]:
-    """The advisories against the agent's locked, non-development dependencies."""
-    agent = ROOT / "services" / "agent"
+    """The advisories against the agent's locked dependencies, optional groups included."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt") as req:
-        exported = subprocess.run(
-            ["uv", "export", "--frozen", "--no-dev", "--no-emit-project", "--format", "requirements-txt"],
-            cwd=agent,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        req.write(exported)
+        req.write(python_requirements())
         req.flush()
         run = subprocess.run(
             [

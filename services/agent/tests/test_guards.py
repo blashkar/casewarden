@@ -134,6 +134,28 @@ def test_an_ignore_without_a_reason_or_with_a_far_or_past_expiry_is_refused():
         assert len(ignore_problems([bad], fields, "expires", today)) == 1, bad
 
 
+def test_the_audit_covers_every_dependency_group_but_the_tools():
+    """An optional group is installed by whoever turns its feature on, so its advisories count too."""
+    import importlib.util
+    import tomllib
+
+    from casewarden.config import REPO
+
+    spec = importlib.util.spec_from_file_location("audit_dependencies", REPO / "scripts" / "audit_dependencies.py")
+    assert spec and spec.loader
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+
+    audited = set(re.findall(r"^([a-z0-9-]+)==", audit.python_requirements(), re.M))
+    project = tomllib.loads((REPO / "services" / "agent" / "pyproject.toml").read_text())
+    groups = project["dependency-groups"]
+    names = {g: {re.split(r"[\[<>=~! ]", r)[0].lower() for r in reqs} for g, reqs in groups.items()}
+    assert set(audit.TOOL_GROUPS) == {"dev", "audit"} and "rerank" in names
+    for group in names.keys() - set(audit.TOOL_GROUPS):
+        assert names[group] <= audited, (group, names[group] - audited)
+    assert "pip-audit" not in audited and "pytest" not in audited
+
+
 def test_ci_tests_against_the_same_database_image_as_the_stack():
     """Dependabot updates compose and the workflow separately; the unit tests must not drift to another pgvector."""
     from casewarden.config import REPO
