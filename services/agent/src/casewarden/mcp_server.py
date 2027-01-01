@@ -18,6 +18,7 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -153,6 +154,17 @@ def build(service: Service, verify_keys: VerifyKeys, url: str = "http://127.0.0.
     return server
 
 
+def loopback_only(port: int) -> TransportSecuritySettings:
+    """The Host and Origin headers /mcp accepts: this machine's loopback names at the served port, so a web page whose
+    name is pointed at this address (DNS rebinding) is refused. A request without an Origin is not from a page and
+    passes. Given explicitly because the SDK checks neither header when the server binds to another address, as it
+    does in a container whose port is published on the host's loopback."""
+    hosts = [f"{name}:{port}" for name in ("127.0.0.1", "localhost", "[::1]")]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=[f"http://{h}" for h in hosts]
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
@@ -160,12 +172,18 @@ def main(argv: list[str] | None = None) -> None:
     from .config import settings
 
     ap = argparse.ArgumentParser(description="Run the MCP server (binds to localhost)")
-    ap.add_argument("--port", type=int, default=8200)
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument(
+        "--port",
+        type=int,
+        default=8200,
+        help="port to serve; a container must publish it under the same number, or clients are refused with 421",
+    )
+    ap.add_argument("--host", default="127.0.0.1", help="address to bind; clients still reach it by a loopback name")
     args = ap.parse_args(argv)
     telemetry.setup("casewarden-mcp")
     url = f"http://127.0.0.1:{args.port}"
-    app = build(build_service(steps=False), settings().agent_verify_keys, url).streamable_http_app(host=args.host)
+    server = build(build_service(steps=False), settings().agent_verify_keys, url)
+    app = server.streamable_http_app(host=args.host, transport_security=loopback_only(args.port))
     uvicorn.run(app, host=args.host, port=args.port)
 
 

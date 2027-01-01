@@ -7,6 +7,20 @@ the database schema or a retrieval config's hash.
 
 ## [Unreleased]
 
+### Changed
+
+- **What an MCP client receives, with MCP SDK 2.4.1:** a result's text is compact JSON; a search that finds nothing
+  returns the text `[]` instead of no content; the tool schemas no longer carry generated titles; and the message for
+  an argument that is missing or of the wrong type no longer repeats the submitted value. Structured results are
+  unchanged.
+
+### Security
+
+- **The MCP server checks the Host and Origin headers whatever address it binds to,** in the container too. On `/mcp`
+  it accepts only the loopback names (`127.0.0.1`, `localhost`, `[::1]`) at its own port: another `Host` gets `421`,
+  another `Origin` gets `403`, and a request without an `Origin` passes. A valid token is still required. A container
+  must publish the port under the same number as `--port`.
+
 ## [0.3.0] - 2026-12-26
 
 The service under load and across processes: steps run in the background within a time budget, questions and
