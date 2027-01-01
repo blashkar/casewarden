@@ -7,6 +7,12 @@ the database schema or a retrieval config's hash.
 
 ## [Unreleased]
 
+### Security
+
+- **The optional reranker uses transformers 5.27.1,** which fixes CVE-2026-145808 in the `transformers serve` command
+  (casewarden never runs it). That release can replace model layers with compiled kernels from the Hugging Face Hub;
+  the reranker turns this off. Its scores are unchanged.
+
 ## [0.3.0] - 2026-12-26
 
 The service under load and across processes: steps run in the background within a time budget, questions and
@@ -107,9 +113,6 @@ sessions live on the server and agent tokens are Ed25519-signed, and every docum
   packages at build time and leave out the package managers they do not use. Advisories without a fix are assessed
   in SECURITY.md: meteorjson's, and orjson's against the release it forks, are unreachable from casewarden, as a
   test that records every call to it shows.
-- **The optional reranker uses transformers 5.27.1,** which fixes CVE-2026-145808 in the `transformers serve` command
-  (casewarden never runs it). That release can replace model layers with compiled kernels from the Hugging Face Hub;
-  the reranker turns this off. Its scores are unchanged.
 
 ### Upgrading
 
