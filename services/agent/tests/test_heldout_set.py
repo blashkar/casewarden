@@ -83,3 +83,11 @@ def test_the_set_is_written_only_outside_the_repository(gen, held_out, tmp_path)
         gen.write(held_out, REPO / "corpus" / "out" / "held-out.json")
     digest = gen.write(held_out, tmp_path / "held-out.json")
     assert len(digest) == 64
+
+
+@pytest.mark.parametrize(("counts", "message"), [("SINGLE", "facts to ask about"), ("TWO_PART", "no pair of facts")])
+def test_a_pool_too_small_for_the_set_is_refused_by_name(gen, monkeypatch, counts, message):
+    """A seed whose world cannot fill a pool is refused with the seed and the pool named, not an index error."""
+    monkeypatch.setitem(getattr(gen, counts), "cards", 10_000)
+    with pytest.raises(ValueError, match=rf"seed {TEST_SEED}: the cards pool .*{message}"):
+        gen.build(TEST_SEED)

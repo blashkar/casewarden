@@ -97,6 +97,8 @@ def build(seed: int) -> dict:
     singles: list[dict] = []
     for pool, n in SINGLE.items():
         choices = [(v, f) for v in versions if _pool(v) == pool for f in v.family.facts]
+        if len(choices) < n:
+            raise ValueError(f"seed {seed}: the {pool} pool has {len(choices)} facts to ask about, {n} needed")
         for v, f in rng.sample(choices, n):
             phrasings = ["canonical", "paraphrase"]
             if (v.family.key, f.key) in world_eval.ALIAS_QUESTIONS:
@@ -139,6 +141,8 @@ def build(seed: int) -> dict:
                 if phrasing != "comparison"
                 or quantity(c[0].values[c[1].key]) == quantity(c[0].values[c[2].key]) != "other"
             ]
+            if not fits:
+                raise ValueError(f"seed {seed}: the {pool} pool has no pair of facts left for a {phrasing} question")
             v, a, b = fits[0]
             choices.remove(fits[0])
             timing, as_of = world_eval._as_of(rng, v.start, v.end)

@@ -18,6 +18,8 @@ Same model, prompt, embeddings, context size and grading. Only retrieval differs
 
 **Prompt under test:** `answer_v4` in `services/agent/src/casewarden/models.py`, hash `0cd3fc84ee1a6991`. The hash
 covers the system text and the whole JSON schema of the answer, both of which the model sees.
+The answer prompt was revised on the development set (`answer_v1` to `answer_v4`, each kept in `models.py` with its
+hash); held-out results use `answer_v4` only.
 `answer_v1`, the v0.1 prompt, abstained on questions that ask two things at once. `answer_v2` fixed that but
 sometimes put an unescaped quotation mark inside the answer text, which ended the JSON string early; because
 `claims` was optional in the schema, the object then closed with no claims. `claims` is now required, and
