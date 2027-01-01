@@ -4,7 +4,10 @@ pinned model from the local cache. The real cross-encoder is never loaded here; 
 from __future__ import annotations
 
 import hashlib
+import os
+import sys
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -113,6 +116,28 @@ def test_an_unexpected_file_in_the_snapshot_is_refused(tmp_path):
     (tmp_path / "modeling_custom.py").write_text("import os")
     with pytest.raises(ValueError, match="unexpected files"):
         rerank.verify(tmp_path, pin)
+
+
+def test_the_model_loads_offline_without_remote_code_or_hub_kernels(tmp_path, monkeypatch):
+    """What the loader is given, with stand-ins for the optional packages, which CI does not install."""
+    loaded = {}
+
+    def cross_encoder(path, **kwargs):
+        loaded.update(kwargs, path=path, env={k: os.environ.get(k) for k in ("HF_HUB_OFFLINE", "USE_HUB_KERNELS")})
+
+    off = SimpleNamespace(is_available=lambda: False)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(backends=SimpleNamespace(mps=off), cuda=off))
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=cross_encoder))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("USE_HUB_KERNELS", "YES")
+    monkeypatch.setitem(rerank.MODELS, "pinned", pinned_copy(tmp_path))
+    monkeypatch.setattr(rerank, "snapshot", lambda model: tmp_path)
+
+    rerank.CrossEncoderReranker("pinned")
+
+    assert loaded["path"] == str(tmp_path)
+    assert loaded["local_files_only"] is True and loaded["trust_remote_code"] is False
+    assert loaded["env"] == {"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "NO"}
 
 
 def test_every_pinned_model_has_a_revision_checksum_and_licence():

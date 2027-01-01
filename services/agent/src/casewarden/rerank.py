@@ -5,10 +5,10 @@ row-level security (retrieval.search reads them on the asker's connection), so i
 document the asker may not read; tests/test_rerank.py checks this with a spy and a control.
 
 The model is pinned: name, revision and the SHA-256 of every file it loads (weights, tokenizer, config). It loads
-offline from the local Hugging Face cache and never downloads; missing, different or unexpected files are an
-error, and remote code is never trusted. It needs the optional `rerank` dependency group (`uv sync --group
-rerank`), which the Docker images and CI do not install: they use `StubReranker`, a deterministic word-overlap
-scorer that exercises the same code path.
+offline from the local Hugging Face cache and never downloads; missing, different or unexpected files are an error,
+and remote code is never trusted, compute kernels from the Hub included. It needs the optional `rerank` dependency
+group (`uv sync --group rerank`), which the Docker images and CI do not install: they use `StubReranker`, a
+deterministic word-overlap scorer that exercises the same code path.
 """
 
 from __future__ import annotations
@@ -109,6 +109,7 @@ class CrossEncoderReranker:
         path = snapshot(model)
         verify(path, model)
         os.environ["HF_HUB_OFFLINE"] = "1"  # never reach the network, even for a config file
+        os.environ["USE_HUB_KERNELS"] = "NO"  # transformers would otherwise swap in compiled layers from the Hub
         try:
             import torch
             from sentence_transformers import CrossEncoder
